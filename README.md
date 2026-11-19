@@ -49,7 +49,15 @@ Los cambios de vista en el panel también conservan la posición de desplazamien
 
 **Funciona en el despliegue de demostración:** navegación pública e interna, inicio de sesión, formularios y validaciones básicas, persistencia de datos en PostgreSQL, confirmación mediante enlace visible, flujo solicitud → proyecto → seguimiento → terminado → portafolio, filtros, carrusel, consulta mediante código y registro de eventos. Las migraciones Django y el contenido de demostración se aplican al desplegar. En desarrollo local, la base por defecto es SQLite.
 
-**Se simula o requiere conexión externa:** entrega de correos y SMS, llamadas, WhatsApp automatizado, notificación a SEFEL y cualquier integración con sistemas externos. Las comunicaciones se guardan en la bitácora local; el prototipo no las envía. Los enlaces de contacto que abre una aplicación del usuario dependen de sus dispositivos y no equivalen a una integración de mensajería.
+**Integración opcional con n8n:** Django puede enviar eventos a un webhook n8n autenticado con un token compartido. Se notifican solicitudes recibidas y confirmadas, aceptaciones o rechazos y cambios de avance/estado del proyecto. El envío tiene un límite de cuatro segundos; si n8n no responde, la operación principal se conserva y Django registra el fallo. Sin variables de entorno, la integración queda desactivada.
+
+### Ejecutar n8n localmente en Windows
+
+En este equipo se instaló Node.js portátil y n8n Community Edition bajo %LOCALAPPDATA%, sin privilegios de administrador ni Docker. Ejecuta scripts/start-n8n.ps1 desde PowerShell; n8n escucha solo en http://localhost:5678 y guarda sus datos en %LOCALAPPDATA%\SEFEL\n8n. La ventana debe permanecer abierta mientras se use. Para detenerlo, usa Ctrl+C.
+
+Abre http://localhost:5678 y crea la cuenta propietaria con una contraseña propia. Para enlazar eventos del portal, crea y activa un workflow con un nodo **Webhook** (método POST, autenticación por encabezado, ruta sefel). En n8n, configura una credencial **Header Auth** con nombre de encabezado Authorization y valor Bearer <token privado>. En Django, configura SEFEL_N8N_WEBHOOK_URL con la URL de producción del webhook y SEFEL_N8N_WEBHOOK_TOKEN con el mismo token. En Vercel esas variables se guardan como secretos del entorno de producción; nunca se suben al repositorio.
+
+El n8n local no es accesible desde Vercel por sí solo. Conectar el sitio desplegado requiere exponer el webhook mediante un túnel público temporal; la dirección cambia al reiniciar el túnel y los eventos dejan de llegar cuando este equipo o n8n se apagan. Ese túnel expone el endpoint de webhook a Internet, aunque lleve token. Para operación continua se necesita alojamiento siempre encendido y una URL estable. Los eventos no incluyen RUT ni archivos adjuntos, pero sí datos de contacto y descripción de la solicitud; usa solo datos de prueba en este prototipo.
 
 ## Por qué sigue siendo un prototipo
 

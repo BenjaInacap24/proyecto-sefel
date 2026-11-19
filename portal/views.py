@@ -10,6 +10,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from .models import AdminAccess, Category, ServiceRequest, RequestFile, ClientProject, ProjectFile, ProgressUpdate, PortfolioItem, Notification
+from .integrations import send_n8n_event
 
 SERVICES=['Estructuras metálicas','Construcción y obras civiles','Mantenimiento mecánico','Mantenimiento eléctrico','Fabricación especial','Apoyo industrial','Otros']
 ADMIN_PERMISSION_GROUPS=[
@@ -73,6 +74,7 @@ def request_service(request):
         if not errors:
             obj=ServiceRequest.objects.create(applicant_type=applicant_type,rut=d['rut'],company_name=d.get('company_name',''),contact_name=d['contact_name'],email=d.get('email',''),phone=d.get('phone',''),channel=d['channel'],service=d['service'],project_name=d['project_name'],description=d['description'],location=d.get('location',''))
             for f in files: RequestFile.objects.create(request=obj,file=f)
+            send_n8n_event('service_request.submitted',{'request_id':obj.pk,'applicant_type':obj.applicant_type,'company_name':obj.company_name,'contact_name':obj.contact_name,'email':obj.email,'phone':obj.phone,'channel':obj.channel,'service':obj.service,'project_name':obj.project_name,'description':obj.description,'location':obj.location,'created_at':obj.created_at.isoformat()})
             url=request.build_absolute_uri(f'/confirmar/{obj.confirmation_token}/')
             Notification.objects.create(channel='Demo local',recipient=obj.email if obj.channel=='email' else obj.phone,message=f'Confirma la solicitud {obj.pk}: {url}')
             return render(request,'request_sent.html',{'item':obj,'confirmation_url':url})
@@ -82,6 +84,7 @@ def confirm_request(request,token):
     item=get_object_or_404(ServiceRequest,confirmation_token=token)
     if item.state=='pending':
         item.state='confirmed'; item.save(update_fields=['state']); Notification.objects.create(recipient='SEFEL',message=f'Solicitud confirmada: {item.project_name}')
+        send_n8n_event('service_request.confirmed',{'request_id':item.pk,'project_name':item.project_name,'service':item.service,'contact_name':item.contact_name,'confirmed_at':timezone.now().isoformat()})
         messages.success(request,'Solicitud confirmada. SEFEL ya puede revisarla.')
     return redirect('home')
 def lookup(request):
@@ -220,9 +223,11 @@ def decide_request(request,pk,decision):
     if decision=='aceptar' and item.state=='confirmed':
         with transaction.atomic(): project,_=ClientProject.objects.get_or_create(request=item,defaults={'name':item.project_name,'description':item.description})
         Notification.objects.create(recipient=item.email if item.channel=='email' else item.phone,message=f'Solicitud aceptada. Código: {project.code}'); messages.success(request,f'Solicitud aceptada. Código: {project.code}')
+        send_n8n_event('project.accepted',{'request_id':item.pk,'project_id':project.pk,'project_code':project.code,'project_name':project.name,'state':project.state,'applicant_type':item.applicant_type,'company_name':item.company_name,'contact_name':item.contact_name,'contact_channel':item.channel,'contact_email':item.email,'contact_phone':item.phone,'service':item.service,'description':item.description})
         destination='progreso'
     elif decision=='rechazar':
         item.state='rejected'; item.save(update_fields=['state']); Notification.objects.create(recipient=item.email if item.channel=='email' else item.phone,message='Solicitud rechazada.'); messages.success(request,'Solicitud rechazada y archivada.')
+        send_n8n_event('service_request.rejected',{'request_id':item.pk,'project_name':item.project_name,'service':item.service})
     return redirect(f'/interno/?vista={destination}')
 def delete_request(request,pk):
     denied=staff_required(request,'delete_requests')
@@ -260,7 +265,10 @@ def add_update(request,pk):
     permission='progress_add_update' if project.state=='progress' else 'finished_add_update'
     denied=staff_required(request,permission)
     if denied: return denied
-    if request.method=='POST' and request.POST.get('description','').strip(): ProgressUpdate.objects.create(project=project,description=request.POST['description'],photo=request.FILES.get('photo')); messages.success(request,'Avance guardado con fecha automática.')
+    if request.method=='POST' and request.POST.get('description','').strip():
+        update=ProgressUpdate.objects.create(project=project,description=request.POST['description'],photo=request.FILES.get('photo'))
+        send_n8n_event('project.progress_updated',{'project_id':project.pk,'project_code':project.code,'project_name':project.name,'state':project.state,'description':update.description,'created_at':update.created_at.isoformat()})
+        messages.success(request,'Avance guardado con fecha automática.')
     return redirect('project_detail',pk=pk)
 def finish_project(request,pk):
     denied=staff_required(request,'progress_finish_project')
@@ -268,6 +276,7 @@ def finish_project(request,pk):
     project=get_object_or_404(ClientProject,pk=pk)
     if request.method=='POST' and project.state=='progress':
         project.state='finished'; project.finished_at=timezone.now(); project.save(update_fields=['state','finished_at']); messages.success(request,'Proyecto trasladado a Terminados.')
+        send_n8n_event('project.finished',{'project_id':project.pk,'project_code':project.code,'project_name':project.name,'finished_at':project.finished_at.isoformat()})
     return redirect('/interno/?vista=terminados')
 def reopen_project(request,pk):
     denied=staff_required(request,'finished_reopen_progress')
@@ -277,6 +286,7 @@ def reopen_project(request,pk):
         if PortfolioItem.objects.filter(source_project=project).exists(): messages.error(request,'Este proyecto ya está vinculado al portafolio y no puede volver a Proyectos en progreso.')
         else:
             project.state='progress'; project.finished_at=None; project.save(update_fields=['state','finished_at']); messages.success(request,'Proyecto trasladado a Proyectos en progreso.')
+            send_n8n_event('project.reopened',{'project_id':project.pk,'project_code':project.code,'project_name':project.name})
     return redirect('/interno/?vista=progreso' if project.state=='progress' else '/interno/?vista=terminados')
 def start_portfolio(request,pk):
     denied=staff_required(request,'finished_send_portfolio')
