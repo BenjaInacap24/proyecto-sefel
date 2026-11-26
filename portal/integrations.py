@@ -1,6 +1,7 @@
 """Optional integrations used by the SEFEL prototype."""
 
 import json
+import hmac
 import logging
 import os
 from urllib.error import HTTPError, URLError
@@ -8,9 +9,90 @@ from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
 from django.conf import settings
+from django.urls import reverse
 from django.utils import timezone
 
 logger = logging.getLogger(__name__)
+
+
+def _mask_recipient(channel, recipient):
+    """Return a display-safe recipient label for the communications log."""
+    value = (recipient or '').strip()
+    if not value:
+        return 'SEFEL (destinatario por configurar)'
+    if channel == 'email' and '@' in value:
+        local, domain = value.split('@', 1)
+        return f'{local[:1]}***@{domain}'
+    digits = ''.join(character for character in value if character.isdigit())
+    return f'***{digits[-4:]}' if digits else 'Destinatario protegido'
+
+
+def normalize_whatsapp_recipient(value):
+    """Return a WhatsApp API recipient in digits-only international format."""
+    raw = (value or '').strip()
+    digits = ''.join(character for character in raw if character.isdigit())
+    if raw and not raw.startswith('+') and not digits.startswith('56') and len(digits) in (8, 9):
+        digits = '56' + digits
+    return digits if 8 <= len(digits) <= 15 else ''
+
+
+def dispatch_notifications(request, event, data, notifications):
+    """Log and dispatch one or more channel-specific messages through n8n.
+
+    ``notifications`` is a list of message descriptions. n8n delivers them and
+    posts the result back to the protected status endpoint. The application log
+    keeps only a masked recipient and a short event summary.
+    """
+    from .models import Notification
+
+    callback_url = request.build_absolute_uri(reverse('n8n_notification_status'))
+    enabled_ids = []
+    payload_notifications = []
+    links = {}
+    if data.get('request_id'): links['request_id'] = data['request_id']
+    if data.get('project_id'): links['project_id'] = data['project_id']
+    for details in notifications:
+        channel = details['channel']
+        recipient = details.get('recipient', '')
+        if channel == 'whatsapp':
+            recipient = normalize_whatsapp_recipient(recipient)
+        enabled = bool(recipient)
+        entry = Notification.objects.create(
+            event=event,
+            channel='WhatsApp' if channel == 'whatsapp' else 'Correo',
+            recipient=_mask_recipient(channel, recipient),
+            message=details['summary'],
+            status='queued' if enabled else 'demo',
+            **links,
+        )
+        if enabled: enabled_ids.append(entry.pk)
+        payload_notifications.append({
+            'id': entry.event_id,
+            'target': details.get('target', 'client'),
+            'channel': channel,
+            'recipient': recipient,
+            'enabled': enabled,
+            'recipient_setting': details.get('recipient_setting', ''),
+            'subject': details.get('subject', ''),
+            'message': details['message'],
+            'template_name': details.get('template_name', ''),
+            'template_language': details.get('template_language', 'es'),
+            'template_parameters': details.get('template_parameters', []),
+            'callback_url': callback_url,
+        })
+
+    result = send_n8n_event(event, {**data, 'notifications': payload_notifications})
+    state = 'demo' if result is None else 'queued' if result else 'failed'
+    if enabled_ids: Notification.objects.filter(pk__in=enabled_ids).update(status=state)
+    return result
+
+
+def valid_n8n_callback_token(value):
+    """Compare the callback bearer token without leaking timing information."""
+    expected = os.getenv('SEFEL_N8N_WEBHOOK_TOKEN', '').strip()
+    parts = (value or '').strip().split(None, 1)
+    if len(parts) != 2 or parts[0].lower() != 'bearer': return False
+    return bool(expected and hmac.compare_digest(expected, parts[1].strip()))
 
 
 def send_n8n_event(event, data):

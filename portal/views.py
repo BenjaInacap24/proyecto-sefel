@@ -1,18 +1,41 @@
-import secrets
+import json, secrets
 from django.contrib import messages
 from django.contrib.auth import authenticate, get_user_model, login, logout
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import transaction
-from django.http import Http404
+from django.http import Http404, JsonResponse, HttpResponseNotAllowed
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
+from django.views.decorators.csrf import csrf_exempt
 from .models import AdminAccess, Category, ServiceRequest, RequestFile, ClientProject, ProjectFile, ProgressUpdate, PortfolioItem, Notification
-from .integrations import send_n8n_event
+from .integrations import dispatch_notifications, normalize_whatsapp_recipient, valid_n8n_callback_token
 
 SERVICES=['Estructuras metálicas','Construcción y obras civiles','Mantenimiento mecánico','Mantenimiento eléctrico','Fabricación especial','Apoyo industrial','Otros']
+
+def _delivery_channel(channel):
+    return 'whatsapp' if channel in ('phone', 'whatsapp') else 'email'
+
+def _project_contact(project):
+    if project.request_id:
+        item=project.request
+        return {'contact_name':item.contact_name,'company_name':item.company_name,'email':item.email,'phone':item.phone,'channel':_delivery_channel(item.channel),'whatsapp_opt_in':item.whatsapp_opt_in,'service':item.service,'description':item.description,'applicant_type':item.applicant_type}
+    return {'contact_name':project.contact_name,'company_name':project.contact_company,'email':project.contact_email,'phone':project.contact_phone,'channel':_delivery_channel(project.contact_channel),'whatsapp_opt_in':project.whatsapp_opt_in,'service':'','description':project.description,'applicant_type':''}
+
+def _client_notice(contact, summary, subject, body, template_name, template_parameters):
+    channel=contact['channel']; recipient=contact['email'] if channel=='email' else normalize_whatsapp_recipient(contact['phone'])
+    if channel=='whatsapp' and not contact.get('whatsapp_opt_in'):
+        return [{'target':'client','channel':'whatsapp','recipient':'','summary':f'{summary} (omitido: falta consentimiento WhatsApp)','subject':'','message':'','template_name':template_name,'template_parameters':[]}]
+    if not recipient: return []
+    return [{'target':'client','channel':channel,'recipient':recipient,'summary':summary,'subject':subject,'message':body,'template_name':template_name,'template_parameters':template_parameters}]
+
+def _project_notification_data(project):
+    contact=_project_contact(project)
+    return {'project_id':project.pk,'project_code':project.code,'project_name':project.name,'state':project.state,'contact_name':contact['contact_name'],'company_name':contact['company_name'],'contact_channel':contact['channel'],'contact_email':contact['email'],'contact_phone':contact['phone'],'service':contact['service'],'description':contact['description']}
+
 ADMIN_PERMISSION_GROUPS=[
     ('Solicitudes', [('view_requests','Ver solicitudes'),('edit_requests','Editar antecedentes'),('decide_requests','Aceptar o rechazar'),('delete_requests','Eliminar solicitudes pendientes')]),
     ('Proyectos en progreso', [('view_progress_projects','Ver y gestionar proyectos'),('create_progress_project','Crear proyectos manualmente'),('progress_add_update','Registrar avances'),('progress_upload_file','Subir o eliminar archivos'),('progress_finish_project','Marcar como terminado')]),
@@ -64,32 +87,74 @@ def request_service(request):
         if applicant_type=='company' and not d.get('company_name','').strip(): errors.append('La razón social es obligatoria para empresas.')
         try:
             if d.get('channel')=='email': validate_email(d.get('email',''))
-            elif not d.get('phone','').strip(): errors.append('Ingresa un teléfono de contacto.')
+            elif d.get('channel')=='phone' and not normalize_whatsapp_recipient(d.get('phone','')): errors.append('Ingresa un WhatsApp válido con código de país, por ejemplo +56 9 1234 5678.')
+            elif d.get('channel') not in ('email','phone'): errors.append('Selecciona correo o WhatsApp como canal de contacto.')
         except ValidationError: errors.append('Ingresa un correo válido.')
+        whatsapp_opt_in=d.get('whatsapp_opt_in')=='on'
+        if d.get('channel')=='phone' and not whatsapp_opt_in: errors.append('Autoriza recibir avisos de SEFEL por WhatsApp o elige correo como canal.')
         files=request.FILES.getlist('files')
         if len(files)>5: errors.append('Máximo 5 archivos.')
         for f in files:
             if f.size>10*1024*1024: errors.append(f'{f.name} supera 10 MB.')
             if f.name.rsplit('.',1)[-1].lower() not in ['pdf','png','jpg','jpeg','doc','docx','xls','xlsx']: errors.append(f'Tipo no permitido: {f.name}.')
         if not errors:
-            obj=ServiceRequest.objects.create(applicant_type=applicant_type,rut=d['rut'],company_name=d.get('company_name',''),contact_name=d['contact_name'],email=d.get('email',''),phone=d.get('phone',''),channel=d['channel'],service=d['service'],project_name=d['project_name'],description=d['description'],location=d.get('location',''))
+            obj=ServiceRequest.objects.create(applicant_type=applicant_type,rut=d['rut'],company_name=d.get('company_name',''),contact_name=d['contact_name'],email=d.get('email',''),phone=d.get('phone',''),channel=d['channel'],whatsapp_opt_in=whatsapp_opt_in,whatsapp_opt_in_at=timezone.now() if whatsapp_opt_in else None,service=d['service'],project_name=d['project_name'],description=d['description'],location=d.get('location',''))
             for f in files: RequestFile.objects.create(request=obj,file=f)
-            send_n8n_event('service_request.submitted',{'request_id':obj.pk,'applicant_type':obj.applicant_type,'company_name':obj.company_name,'contact_name':obj.contact_name,'email':obj.email,'phone':obj.phone,'channel':obj.channel,'service':obj.service,'project_name':obj.project_name,'description':obj.description,'location':obj.location,'created_at':obj.created_at.isoformat()})
-            url=request.build_absolute_uri(f'/confirmar/{obj.confirmation_token}/')
-            Notification.objects.create(channel='Demo local',recipient=obj.email if obj.channel=='email' else obj.phone,message=f'Confirma la solicitud {obj.pk}: {url}')
+            url=request.build_absolute_uri(reverse('confirm',args=[obj.confirmation_token]))
+            context={
+                'request_id':obj.pk,'applicant_type':obj.applicant_type,'company_name':obj.company_name,
+                'contact_name':obj.contact_name,'email':obj.email,'phone':obj.phone,'channel':obj.channel,
+                'service':obj.service,'project_name':obj.project_name,'description':obj.description,
+                'location':obj.location,'created_at':obj.created_at.isoformat(),'confirmation_url':url,
+                'contact_channel':_delivery_channel(obj.channel),
+            }
+            dispatch_notifications(request,'service_request.submitted',context,[{
+                'target':'client','channel':_delivery_channel(obj.channel),'recipient':obj.email if obj.channel=='email' else obj.phone,
+                'summary':'Confirmar solicitud recibida','subject':f'Confirma tu solicitud de servicio SEFEL · {obj.project_name}',
+                'message':f'Hola {obj.contact_name}. Recibimos tu solicitud “{obj.project_name}”. Confirma el medio de contacto y el envío aquí: {url}',
+                'template_name':'sefel_confirmacion_solicitud','template_parameters':[obj.contact_name,obj.project_name,url],
+            }])
             return render(request,'request_sent.html',{'item':obj,'confirmation_url':url})
         for e in errors: messages.error(request,e)
-    return render(request,'request_form.html',{'services':SERVICES,'applicant_type':applicant_type})
+    return render(request,'request_form.html',{'services':SERVICES,'applicant_type':applicant_type,'data':request.POST if request.method=='POST' else {}})
 def confirm_request(request,token):
     item=get_object_or_404(ServiceRequest,confirmation_token=token)
     if item.state=='pending':
-        item.state='confirmed'; item.save(update_fields=['state']); Notification.objects.create(recipient='SEFEL',message=f'Solicitud confirmada: {item.project_name}')
-        send_n8n_event('service_request.confirmed',{'request_id':item.pk,'project_name':item.project_name,'service':item.service,'contact_name':item.contact_name,'confirmed_at':timezone.now().isoformat()})
+        item.state='confirmed'; item.save(update_fields=['state'])
+        context={'request_id':item.pk,'project_name':item.project_name,'service':item.service,'applicant_type':item.applicant_type,'company_name':item.company_name,'contact_name':item.contact_name,'email':item.email,'phone':item.phone,'contact_channel':_delivery_channel(item.channel),'description':item.description,'location':item.location,'confirmed_at':timezone.now().isoformat()}
+        body=f'Solicitud confirmada: {item.project_name}. Servicio: {item.service}. Contacto: {item.contact_name} ({item.company_name or item.applicant_type}). Canal: {context["contact_channel"]}. Correo: {item.email or "no informado"}. Teléfono: {item.phone or "no informado"}. Descripción: {item.description}'
+        internal=[
+            {'target':'sefel','channel':'email','recipient':settings.SEFEL_NOTIFY_EMAIL,'recipient_setting':'SEFEL_NOTIFY_EMAIL','summary':'Nueva solicitud confirmada','subject':f'SEFEL · Solicitud confirmada · {item.project_name}','message':body},
+            {'target':'sefel','channel':'whatsapp','recipient':settings.SEFEL_NOTIFY_WHATSAPP,'recipient_setting':'SEFEL_NOTIFY_WHATSAPP','summary':'Nueva solicitud confirmada','subject':'','message':body,'template_name':'sefel_aviso_solicitud_confirmada','template_parameters':[item.project_name,item.service,item.contact_name,item.email or 'Sin correo',item.phone or 'Sin teléfono',item.description]},
+        ]
+        dispatch_notifications(request,'service_request.confirmed',context,internal)
         messages.success(request,'Solicitud confirmada. SEFEL ya puede revisarla.')
     return redirect('home')
 def lookup(request):
     code=request.GET.get('codigo','').strip().upper(); project=ClientProject.objects.filter(code=code).select_related('request').first() if code else None
     return render(request,'lookup.html',{'project':project,'searched':bool(code)})
+
+@csrf_exempt
+def n8n_notification_status(request):
+    """Receive delivery receipts from n8n using the shared bearer secret."""
+    if request.method!='POST': return HttpResponseNotAllowed(['POST'])
+    if not valid_n8n_callback_token(request.headers.get('Authorization','')):
+        return JsonResponse({'error':'unauthorized'},status=401)
+    try:
+        payload=json.loads(request.body.decode('utf-8'))
+    except (UnicodeDecodeError,ValueError):
+        return JsonResponse({'error':'invalid_json'},status=400)
+    notification_id=payload.get('notification_id','') if isinstance(payload,dict) else ''
+    delivery_status=payload.get('status','') if isinstance(payload,dict) else ''
+    if not notification_id or delivery_status not in ('sent','failed'):
+        return JsonResponse({'error':'invalid_receipt'},status=400)
+    entry=Notification.objects.filter(event_id=notification_id).first()
+    if not entry: return JsonResponse({'error':'notification_not_found'},status=404)
+    entry.status=delivery_status
+    entry.sent=delivery_status=='sent'
+    entry.save(update_fields=['status','sent'])
+    return JsonResponse({'ok':True})
+
 @never_cache
 def signin(request):
     if request.method=='POST':
@@ -187,6 +252,7 @@ def project_new(request):
         name=data.get('name','').strip(); description=data.get('description','').strip()
         contact_name=data.get('contact_name','').strip(); company=data.get('contact_company','').strip()
         channel=data.get('contact_channel','').strip(); email=data.get('contact_email','').strip(); phone=data.get('contact_phone','').strip()
+        whatsapp_opt_in=data.get('whatsapp_opt_in')=='on'
         errors=[]
         if not name: errors.append('Ingresa el nombre del proyecto.')
         if not description: errors.append('Ingresa una descripción del proyecto.')
@@ -195,9 +261,16 @@ def project_new(request):
         if channel=='email':
             try: validate_email(email)
             except ValidationError: errors.append('Ingresa un correo válido para el cliente.')
-        elif channel=='phone' and not phone: errors.append('Ingresa el teléfono del cliente.')
+        elif channel=='phone' and not normalize_whatsapp_recipient(phone): errors.append('Ingresa un WhatsApp válido con código de país, por ejemplo +56 9 1234 5678.')
+        if channel=='phone' and not whatsapp_opt_in: errors.append('Confirma que el cliente autorizó recibir avisos de SEFEL por WhatsApp o elige correo.')
         if not errors:
-            project=ClientProject.objects.create(name=name,description=description,contact_name=contact_name,contact_company=company,contact_email=email,contact_phone=phone,contact_channel=channel,state='progress')
+            project=ClientProject.objects.create(name=name,description=description,contact_name=contact_name,contact_company=company,contact_email=email,contact_phone=phone,contact_channel=channel,whatsapp_opt_in=whatsapp_opt_in,whatsapp_opt_in_at=timezone.now() if whatsapp_opt_in else None,state='progress')
+            contact=_project_contact(project)
+            lookup_url=request.build_absolute_uri(reverse('lookup')+f'?codigo={project.code}')
+            dispatch_notifications(request,'project.created',_project_notification_data(project)|{'lookup_url':lookup_url},_client_notice(
+                contact,'Código de seguimiento enviado','Tu proyecto SEFEL está en seguimiento',
+                f'Hola {contact_name}. SEFEL registró el proyecto “{project.name}”. Tu código de seguimiento es {project.code}. Consulta su estado aquí: {lookup_url}',
+                'sefel_codigo_seguimiento',[contact_name,project.name,project.code,lookup_url]))
             messages.success(request,f'Proyecto creado en progreso. Código de seguimiento: {project.code}.')
             return redirect('project_detail',pk=project.pk)
         for error in errors: messages.error(request,error)
@@ -222,12 +295,20 @@ def decide_request(request,pk,decision):
     destination='solicitudes'
     if decision=='aceptar' and item.state=='confirmed':
         with transaction.atomic(): project,_=ClientProject.objects.get_or_create(request=item,defaults={'name':item.project_name,'description':item.description})
-        Notification.objects.create(recipient=item.email if item.channel=='email' else item.phone,message=f'Solicitud aceptada. Código: {project.code}'); messages.success(request,f'Solicitud aceptada. Código: {project.code}')
-        send_n8n_event('project.accepted',{'request_id':item.pk,'project_id':project.pk,'project_code':project.code,'project_name':project.name,'state':project.state,'applicant_type':item.applicant_type,'company_name':item.company_name,'contact_name':item.contact_name,'contact_channel':item.channel,'contact_email':item.email,'contact_phone':item.phone,'service':item.service,'description':item.description})
+        contact=_project_contact(project)
+        lookup_url=request.build_absolute_uri(reverse('lookup')+f'?codigo={project.code}')
+        context=_project_notification_data(project)|{'request_id':item.pk,'applicant_type':item.applicant_type,'lookup_url':lookup_url}
+        notice=_client_notice(contact,'Código de seguimiento enviado','Tu solicitud fue aceptada · Código de seguimiento SEFEL',f'Hola {item.contact_name}. Tu solicitud “{project.name}” fue aceptada y ya está en proyectos en progreso. Tu código de seguimiento es {project.code}. Consulta el estado aquí: {lookup_url}','sefel_solicitud_aceptada',[item.contact_name,project.name,project.code,lookup_url])
+        dispatch_notifications(request,'project.accepted',context,notice)
+        messages.success(request,f'Solicitud aceptada. Código: {project.code}')
         destination='progreso'
     elif decision=='rechazar':
-        item.state='rejected'; item.save(update_fields=['state']); Notification.objects.create(recipient=item.email if item.channel=='email' else item.phone,message='Solicitud rechazada.'); messages.success(request,'Solicitud rechazada y archivada.')
-        send_n8n_event('service_request.rejected',{'request_id':item.pk,'project_name':item.project_name,'service':item.service})
+        item.state='rejected'; item.save(update_fields=['state'])
+        channel=_delivery_channel(item.channel); recipient=item.email if channel=='email' else item.phone
+        context={'request_id':item.pk,'project_name':item.project_name,'service':item.service,'contact_name':item.contact_name,'company_name':item.company_name,'contact_channel':channel,'contact_email':item.email,'contact_phone':item.phone,'description':item.description,'rejected_at':timezone.now().isoformat()}
+        notice=[] if not recipient else [{'target':'client','channel':channel,'recipient':recipient,'summary':'Solicitud rechazada','subject':f'Actualización de tu solicitud SEFEL · {item.project_name}','message':f'Hola {item.contact_name}. Te informamos que la solicitud “{item.project_name}” no fue aceptada por SEFEL. Si tienes consultas, contáctanos respondiendo este correo o por WhatsApp.','template_name':'sefel_solicitud_rechazada','template_parameters':[item.contact_name,item.project_name]}]
+        dispatch_notifications(request,'service_request.rejected',context,notice)
+        messages.success(request,'Solicitud rechazada y archivada.')
     return redirect(f'/interno/?vista={destination}')
 def delete_request(request,pk):
     denied=staff_required(request,'delete_requests')
@@ -267,7 +348,10 @@ def add_update(request,pk):
     if denied: return denied
     if request.method=='POST' and request.POST.get('description','').strip():
         update=ProgressUpdate.objects.create(project=project,description=request.POST['description'],photo=request.FILES.get('photo'))
-        send_n8n_event('project.progress_updated',{'project_id':project.pk,'project_code':project.code,'project_name':project.name,'state':project.state,'description':update.description,'created_at':update.created_at.isoformat()})
+        contact=_project_contact(project)
+        context=_project_notification_data(project)|{'description':update.description,'created_at':update.created_at.isoformat()}
+        notice=_client_notice(contact,'Avance de proyecto enviado',f'Nuevo avance de tu proyecto SEFEL · {project.name}',f'Hola {contact["contact_name"]}. Se registró un avance en “{project.name}” (código {project.code}): {update.description}','sefel_avance_proyecto',[contact['contact_name'],project.name,project.code,update.description])
+        dispatch_notifications(request,'project.progress_updated',context,notice)
         messages.success(request,'Avance guardado con fecha automática.')
     return redirect('project_detail',pk=pk)
 def finish_project(request,pk):
@@ -276,7 +360,11 @@ def finish_project(request,pk):
     project=get_object_or_404(ClientProject,pk=pk)
     if request.method=='POST' and project.state=='progress':
         project.state='finished'; project.finished_at=timezone.now(); project.save(update_fields=['state','finished_at']); messages.success(request,'Proyecto trasladado a Terminados.')
-        send_n8n_event('project.finished',{'project_id':project.pk,'project_code':project.code,'project_name':project.name,'finished_at':project.finished_at.isoformat()})
+        contact=_project_contact(project)
+        lookup_url=request.build_absolute_uri(reverse('lookup')+f'?codigo={project.code}')
+        context=_project_notification_data(project)|{'finished_at':project.finished_at.isoformat(),'lookup_url':lookup_url}
+        notice=_client_notice(contact,'Proyecto terminado comunicado',f'Tu proyecto SEFEL fue terminado · {project.name}',f'Hola {contact["contact_name"]}. SEFEL marcó como terminado el proyecto “{project.name}”. Tu código de seguimiento es {project.code}. Consulta su estado aquí: {lookup_url}','sefel_proyecto_terminado',[contact['contact_name'],project.name,project.code,lookup_url])
+        dispatch_notifications(request,'project.finished',context,notice)
     return redirect('/interno/?vista=terminados')
 def reopen_project(request,pk):
     denied=staff_required(request,'finished_reopen_progress')
@@ -286,7 +374,10 @@ def reopen_project(request,pk):
         if PortfolioItem.objects.filter(source_project=project).exists(): messages.error(request,'Este proyecto ya está vinculado al portafolio y no puede volver a Proyectos en progreso.')
         else:
             project.state='progress'; project.finished_at=None; project.save(update_fields=['state','finished_at']); messages.success(request,'Proyecto trasladado a Proyectos en progreso.')
-            send_n8n_event('project.reopened',{'project_id':project.pk,'project_code':project.code,'project_name':project.name})
+            contact=_project_contact(project)
+            context=_project_notification_data(project)|{'reopened_at':timezone.now().isoformat()}
+            notice=_client_notice(contact,'Proyecto reabierto comunicado',f'Actualización de tu proyecto SEFEL · {project.name}',f'Hola {contact["contact_name"]}. El proyecto “{project.name}” volvió a estado En progreso. Código de seguimiento: {project.code}.','sefel_proyecto_reabierto',[contact['contact_name'],project.name,project.code])
+            dispatch_notifications(request,'project.reopened',context,notice)
     return redirect('/interno/?vista=progreso' if project.state=='progress' else '/interno/?vista=terminados')
 def start_portfolio(request,pk):
     denied=staff_required(request,'finished_send_portfolio')
@@ -418,4 +509,3 @@ def cancel_portfolio_delete(request):
     if denied: return denied
     request.session.pop('portfolio_delete_confirmation',None)
     return redirect('/interno/?vista=portafolio')
-

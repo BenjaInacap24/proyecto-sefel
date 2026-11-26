@@ -9,6 +9,12 @@ document.addEventListener('DOMContentLoaded',()=>{
  }));
  const type=document.querySelector('#type'), company=document.querySelector('.company-only');
  if(type&&company){const toggle=()=>{const show=type.value==='company';company.classList.toggle('hidden',!show);company.querySelector('input').required=show};type.addEventListener('change',toggle);toggle()}
+ document.querySelectorAll('[data-whatsapp-channel]').forEach(channel=>{
+  const consent=channel.closest('form')?.querySelector('[data-whatsapp-consent]'),checkbox=consent?.querySelector('input[type="checkbox"]');
+  if(!consent||!checkbox)return;
+  const toggle=()=>{const required=channel.value==='phone';consent.hidden=!required;checkbox.required=required;if(!required)checkbox.checked=false};
+  channel.addEventListener('change',toggle);toggle();
+ });
  const filePicker=document.querySelector('[data-file-picker]'),fileList=document.querySelector('[data-file-list]'),fileError=document.querySelector('[data-file-error]'),fileSummary=document.querySelector('[data-file-summary]');
  if(filePicker&&fileList){
   let selectedFiles=[];

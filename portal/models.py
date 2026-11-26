@@ -1,10 +1,11 @@
-import secrets, string
+import secrets, string, uuid
 from django.conf import settings
 from django.core.validators import FileExtensionValidator
 from django.db import models
 from django.utils import timezone
 
 def make_confirmation_token(): return secrets.token_urlsafe(24)
+def make_notification_id(): return str(uuid.uuid4())
 
 class Category(models.Model):
     name = models.CharField(max_length=100, unique=True)
@@ -23,7 +24,7 @@ class ClientProfile(models.Model):
 class ServiceRequest(models.Model):
     STATES = [('pending','Pendiente de confirmación'),('confirmed','Confirmada'),('rejected','Rechazada')]
     TYPES = [('personal','Personal'),('company','Empresa')]
-    CHANNELS = [('email','Correo'),('phone','Teléfono')]
+    CHANNELS = [('email','Correo'),('phone','WhatsApp')]
     client = models.ForeignKey(ClientProfile, related_name='service_requests', on_delete=models.SET_NULL, null=True, blank=True)
     applicant_type = models.CharField(max_length=12, choices=TYPES)
     rut = models.CharField(max_length=20)
@@ -32,6 +33,8 @@ class ServiceRequest(models.Model):
     email = models.EmailField(blank=True)
     phone = models.CharField(max_length=40, blank=True)
     channel = models.CharField(max_length=10, choices=CHANNELS)
+    whatsapp_opt_in = models.BooleanField(default=False)
+    whatsapp_opt_in_at = models.DateTimeField(null=True, blank=True)
     service = models.CharField(max_length=120)
     project_name = models.CharField(max_length=180)
     description = models.TextField()
@@ -48,7 +51,7 @@ class RequestFile(models.Model):
 
 class ClientProject(models.Model):
     STATES = [('progress','En progreso'),('finished','Terminado')]
-    CONTACT_CHANNELS = [('email','Correo'),('phone','Teléfono')]
+    CONTACT_CHANNELS = [('email','Correo'),('phone','WhatsApp')]
     request = models.OneToOneField(ServiceRequest, related_name='project', on_delete=models.PROTECT, null=True, blank=True)
     code = models.CharField(max_length=16, unique=True, blank=True)
     name = models.CharField(max_length=180)
@@ -58,6 +61,8 @@ class ClientProject(models.Model):
     contact_email = models.EmailField(blank=True)
     contact_phone = models.CharField(max_length=40, blank=True)
     contact_channel = models.CharField(max_length=10, choices=CONTACT_CHANNELS, blank=True)
+    whatsapp_opt_in = models.BooleanField(default=False)
+    whatsapp_opt_in_at = models.DateTimeField(null=True, blank=True)
     state = models.CharField(max_length=12, choices=STATES, default='progress')
     created_at = models.DateTimeField(auto_now_add=True)
     finished_at = models.DateTimeField(null=True, blank=True)
@@ -94,9 +99,16 @@ class PortfolioItem(models.Model):
     def __str__(self): return self.name
 
 class Notification(models.Model):
+    STATUSES = [('demo','Demo local'),('queued','En cola'),('sent','Enviado'),('failed','Fallido')]
+    request = models.ForeignKey(ServiceRequest, on_delete=models.CASCADE, null=True, blank=True, related_name='notifications')
+    project = models.ForeignKey(ClientProject, on_delete=models.CASCADE, null=True, blank=True, related_name='notifications')
+    event_id = models.CharField(max_length=36, default=make_notification_id, db_index=True)
+    event = models.CharField(max_length=80, blank=True)
+    status = models.CharField(max_length=12, choices=STATUSES, default='demo')
     channel = models.CharField(max_length=40, default='Demo local')
     recipient = models.CharField(max_length=180, blank=True)
-    message = models.TextField()
+    # Keep a short event summary, never the message body, confirmation URL, or token.
+    message = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     sent = models.BooleanField(default=False)
 
