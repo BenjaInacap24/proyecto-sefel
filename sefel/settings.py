@@ -65,6 +65,7 @@ MEDIA_URL = 'media/'
 MEDIA_ROOT = Path(os.getenv('MEDIA_ROOT', '/tmp/sefel-media' if os.getenv('VERCEL') else BASE_DIR/'media'))
 SEFEL_NOTIFY_EMAIL = os.getenv('SEFEL_NOTIFY_EMAIL', '').strip()
 SEFEL_NOTIFY_WHATSAPP = os.getenv('SEFEL_NOTIFY_WHATSAPP', '').strip()
+SEFEL_N8N_PULL = os.getenv('SEFEL_N8N_PULL', '').strip().lower() in {'1', 'true', 'yes', 'on'}
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 LOGIN_URL = '/interno/ingresar/'
 LOGIN_REDIRECT_URL = '/interno/'

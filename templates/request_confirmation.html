@@ -10,7 +10,11 @@
     <p>Revisa que hayas abierto el enlace completo del correo. Si la solicitud fue eliminada, puedes ingresar una nueva.</p>
     <a class="button" href="{% url 'request' %}">Ingresar una solicitud</a>
   {% elif item.state == 'confirmed' %}
-    <h1>Se confirmó tu contacto</h1>
+    {% if item.channel == 'phone' and not item.whatsapp_opt_in %}
+      <h1>Solicitud confirmada</h1>
+    {% else %}
+      <h1>Se confirmó tu contacto</h1>
+    {% endif %}
     {% if item.project %}
       <p>Tu proyecto <strong>«{{ item.project_name }}»</strong> ya fue aprobado.</p>
     {% else %}

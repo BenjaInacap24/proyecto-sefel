@@ -109,6 +109,8 @@ class Notification(models.Model):
     recipient = models.CharField(max_length=180, blank=True)
     # Keep a short event summary, never the message body, confirmation URL, or token.
     message = models.TextField(blank=True)
+    delivery_payload = models.JSONField(null=True, blank=True, editable=False)
+    delivery_claimed_until = models.DateTimeField(null=True, blank=True, editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
     sent = models.BooleanField(default=False)
 

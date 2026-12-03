@@ -1,10 +1,19 @@
 {% extends 'base.html' %}
+{% block title %}Confirma tu solicitud | SEFEL{% endblock %}
 {% block content %}
 <section class="page-head">
   <span class="eyebrow">SOLICITUD #{{ item.id }}</span>
-  <h1>Un último paso</h1>
-  <p>Tu solicitud está pendiente hasta confirmar el medio de contacto elegido: {{ item.get_channel_display }}.</p>
-  <p>Cuando n8n y las credenciales del canal estén configurados, también llegará allí el enlace de confirmación. Para esta demostración puedes continuar desde aquí:</p>
-  <a class="button" href="{{ confirmation_url }}">Confirmar solicitud</a>
+  {% if confirmation_dispatched %}
+    {% if item.channel == 'email' %}
+      <h1>Revisa tu correo</h1>
+    {% else %}
+      <h1>Revisa tu WhatsApp</h1>
+    {% endif %}
+    <p>Abre el enlace de confirmación para que SEFEL pueda revisar tu solicitud.</p>
+  {% else %}
+    <h1>Confirma tu solicitud</h1>
+    <p>El envío automático no está disponible para este contacto. Puedes confirmar la solicitud aquí.</p>
+    <a class="button" href="{{ confirmation_url }}">Confirmar solicitud</a>
+  {% endif %}
 </section>
 {% endblock %}

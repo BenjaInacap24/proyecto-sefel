@@ -1,7 +1,7 @@
 """Optional integrations used by the SEFEL prototype."""
 
-import json
 import hmac
+import json
 import logging
 import os
 from urllib.error import HTTPError, URLError
@@ -36,16 +36,35 @@ def normalize_whatsapp_recipient(value):
     return digits if 8 <= len(digits) <= 15 else ''
 
 
+def _demo_recipient(channel, value):
+    if channel == 'whatsapp':
+        return normalize_whatsapp_recipient(value)
+    return (value or '').strip().casefold()
+
+
 def dispatch_notifications(request, event, data, notifications):
     """Log and dispatch one or more channel-specific messages through n8n.
 
     ``notifications`` is a list of message descriptions. n8n delivers them and
-    posts the result back to the protected status endpoint. The application log
-    keeps only a masked recipient and a short event summary.
+    posts the result back to the protected status endpoint. In pull mode the
+    delivery payload is retained until the protected receipt is recorded.
     """
     from .models import Notification
 
     callback_url = request.build_absolute_uri(reverse('n8n_notification_status'))
+    allowed = {
+        'email': _demo_recipient('email', settings.SEFEL_NOTIFY_EMAIL),
+        'whatsapp': _demo_recipient('whatsapp', settings.SEFEL_NOTIFY_WHATSAPP),
+    }
+    contact_channel = data.get('contact_channel')
+    contact_value = (
+        data.get('contact_phone', data.get('phone')) if contact_channel == 'whatsapp'
+        else data.get('contact_email', data.get('email'))
+    )
+    allowed_contact = allowed.get(contact_channel)
+    is_demo_contact = bool(allowed_contact and _demo_recipient(contact_channel, contact_value) == allowed_contact)
+    use_pull = settings.SEFEL_N8N_PULL
+    transport_ready = not use_pull or bool(os.getenv('SEFEL_N8N_WEBHOOK_TOKEN', '').strip())
     enabled_ids = []
     payload_notifications = []
     links = {}
@@ -56,8 +75,11 @@ def dispatch_notifications(request, event, data, notifications):
         recipient = details.get('recipient', '')
         if channel == 'whatsapp':
             recipient = normalize_whatsapp_recipient(recipient)
-        enabled = bool(recipient)
-        entry = Notification.objects.create(
+        enabled = bool(
+            transport_ready and is_demo_contact and allowed.get(channel)
+            and _demo_recipient(channel, recipient) == allowed[channel]
+        )
+        entry = Notification(
             event=event,
             channel='WhatsApp' if channel == 'whatsapp' else 'Correo',
             recipient=_mask_recipient(channel, recipient),
@@ -65,8 +87,10 @@ def dispatch_notifications(request, event, data, notifications):
             status='queued' if enabled else 'demo',
             **links,
         )
-        if enabled: enabled_ids.append(entry.pk)
-        payload_notifications.append({
+        if not enabled:
+            entry.save()
+            continue
+        payload = {
             'id': entry.event_id,
             'target': details.get('target', 'client'),
             'channel': channel,
@@ -79,11 +103,27 @@ def dispatch_notifications(request, event, data, notifications):
             'template_language': details.get('template_language', 'es'),
             'template_parameters': details.get('template_parameters', []),
             'callback_url': callback_url,
-        })
+        }
+        if use_pull:
+            if channel == 'email':
+                for key in ('template_name', 'template_language', 'template_parameters'):
+                    payload.pop(key)
+            entry.delivery_payload = payload
+        else:
+            payload_notifications.append(payload)
+        entry.save()
+        enabled_ids.append(entry.pk)
+
+    if not enabled_ids:
+        return None
+    if use_pull:
+        return True
 
     result = send_n8n_event(event, {**data, 'notifications': payload_notifications})
-    state = 'demo' if result is None else 'queued' if result else 'failed'
-    if enabled_ids: Notification.objects.filter(pk__in=enabled_ids).update(status=state)
+    if result is not True:
+        # A receipt can arrive before the webhook HTTP response is processed.
+        state = 'demo' if result is None else 'failed'
+        Notification.objects.filter(pk__in=enabled_ids, status='queued').update(status=state)
     return result
 
 

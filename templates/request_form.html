@@ -4,7 +4,10 @@
 <section class="page-head">
   <span class="eyebrow">SOLICITUD DE SERVICIO</span>
   <h1>Cuéntanos qué necesitas</h1>
-  <p>Los campos con * son obligatorios. Elige si quieres confirmar y recibir avisos por correo o WhatsApp.</p>
+  <p>Los campos con * son obligatorios.</p>
+  {% if not whatsapp_delivery_enabled %}
+    <p>Si eliges correo, revisa tu bandeja para confirmar la solicitud. Si eliges WhatsApp, la confirmación aparecerá en esta página al enviarla.</p>
+  {% endif %}
   <a class="choice-back" href="{% url 'request' %}">← Cambiar tipo de solicitante</a>
 </section>
 <form class="form section request-form" method="post" enctype="multipart/form-data">
@@ -20,8 +23,10 @@
   <div class="field"><label>Correo</label><input type="email" name="email" value="{{ data.email|default:'' }}" autocomplete="email"></div>
   <div class="field"><label>Teléfono WhatsApp</label><input name="phone" type="tel" value="{{ data.phone|default:'' }}" autocomplete="tel" placeholder="+56 9 1234 5678"></div>
   <div class="field"><label>Servicio *</label><select name="service" required><option value="">Selecciona</option>{% for s in services %}<option {% if data.service == s %}selected{% endif %}>{{ s }}</option>{% endfor %}</select></div>
-  <div class="field"><label>Canal para confirmar y recibir avisos *</label><select name="channel" required data-whatsapp-channel><option value="email" {% if data.channel != 'phone' %}selected{% endif %}>Correo</option><option value="phone" {% if data.channel == 'phone' %}selected{% endif %}>WhatsApp</option></select></div>
-  <div class="field wide" data-whatsapp-consent hidden><label><input type="checkbox" name="whatsapp_opt_in" {% if data.whatsapp_opt_in == 'on' %}checked{% endif %}> Autorizo a SEFEL Ingeniería &amp; Construcción a enviarme por WhatsApp la confirmación de esta solicitud y avisos sobre su evaluación y seguimiento. Puedo pedir que se detengan.</label></div>
+  <div class="field"><label>Canal de contacto *</label><select name="channel" required data-whatsapp-channel><option value="email" {% if data.channel != 'phone' %}selected{% endif %}>Correo</option><option value="phone" {% if data.channel == 'phone' %}selected{% endif %}>WhatsApp</option></select></div>
+  {% if whatsapp_delivery_enabled %}
+    <div class="field wide" data-whatsapp-consent hidden><label><input type="checkbox" name="whatsapp_opt_in" {% if data.whatsapp_opt_in == 'on' %}checked{% endif %}> Autorizo a SEFEL Ingeniería &amp; Construcción a enviarme por WhatsApp la confirmación de esta solicitud y avisos sobre su evaluación y seguimiento. Puedo pedir que se detengan.</label></div>
+  {% endif %}
   <div class="field wide"><label>Nombre del proyecto *</label><input name="project_name" value="{{ data.project_name|default:'' }}" required></div>
   <div class="field wide"><label>Descripción del requerimiento *</label><textarea name="description" required rows="5">{{ data.description|default:'' }}</textarea></div>
   <div class="field wide"><label>Ubicación del trabajo</label><input name="location" value="{{ data.location|default:'' }}"></div>

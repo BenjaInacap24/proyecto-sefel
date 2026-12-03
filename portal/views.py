@@ -1,4 +1,5 @@
 import json, secrets
+from datetime import timedelta
 from urllib.parse import urlsplit
 from django.contrib import messages
 from django.contrib.auth import authenticate, get_user_model, login, logout
@@ -6,13 +7,14 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import transaction
+from django.db.models import Q
 from django.http import Http404, JsonResponse, HttpResponseNotAllowed
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
-from django.views.decorators.http import require_safe
+from django.views.decorators.http import require_POST, require_safe
 from .models import AdminAccess, Category, ServiceRequest, RequestFile, ClientProject, ProjectFile, ProgressUpdate, PortfolioItem, Notification
 from .integrations import dispatch_notifications, normalize_whatsapp_recipient, valid_n8n_callback_token
 
@@ -82,6 +84,7 @@ def request_service(request):
     applicant_type=request.POST.get('applicant_type','') if request.method=='POST' else request.GET.get('tipo','')
     if request.method!='POST' and applicant_type not in ['personal','company']:
         return render(request,'request_type.html')
+    whatsapp_delivery_enabled = bool(settings.SEFEL_NOTIFY_WHATSAPP)
     if request.method=='POST':
         d=request.POST; errors=[]
         if applicant_type not in ['personal','company']: errors.append('Selecciona si solicitas como Persona o Empresa.')
@@ -92,8 +95,9 @@ def request_service(request):
             elif d.get('channel')=='phone' and not normalize_whatsapp_recipient(d.get('phone','')): errors.append('Ingresa un WhatsApp válido con código de país, por ejemplo +56 9 1234 5678.')
             elif d.get('channel') not in ('email','phone'): errors.append('Selecciona correo o WhatsApp como canal de contacto.')
         except ValidationError: errors.append('Ingresa un correo válido.')
-        whatsapp_opt_in=d.get('whatsapp_opt_in')=='on'
-        if d.get('channel')=='phone' and not whatsapp_opt_in: errors.append('Autoriza recibir avisos de SEFEL por WhatsApp o elige correo como canal.')
+        whatsapp_opt_in = whatsapp_delivery_enabled and d.get('channel') == 'phone' and d.get('whatsapp_opt_in') == 'on'
+        if whatsapp_delivery_enabled and d.get('channel') == 'phone' and not whatsapp_opt_in:
+            errors.append('Autoriza recibir avisos de SEFEL por WhatsApp o elige correo como canal.')
         files=request.FILES.getlist('files')
         if len(files)>5: errors.append('Máximo 5 archivos.')
         for f in files:
@@ -102,6 +106,8 @@ def request_service(request):
         if not errors:
             obj=ServiceRequest.objects.create(applicant_type=applicant_type,rut=d['rut'],company_name=d.get('company_name',''),contact_name=d['contact_name'],email=d.get('email',''),phone=d.get('phone',''),channel=d['channel'],whatsapp_opt_in=whatsapp_opt_in,whatsapp_opt_in_at=timezone.now() if whatsapp_opt_in else None,service=d['service'],project_name=d['project_name'],description=d['description'],location=d.get('location',''))
             for f in files: RequestFile.objects.create(request=obj,file=f)
+            if obj.channel == 'phone' and not whatsapp_delivery_enabled:
+                return redirect('confirm', token=obj.confirmation_token)
             url=request.build_absolute_uri(reverse('confirm',args=[obj.confirmation_token]))
             confirmation_message = (
                 f'Hola {obj.contact_name}. Recibimos tu solicitud “{obj.project_name}”.\n\n'
@@ -116,15 +122,21 @@ def request_service(request):
                 'location':obj.location,'created_at':obj.created_at.isoformat(),'confirmation_url':url,
                 'contact_channel':_delivery_channel(obj.channel),
             }
-            dispatch_notifications(request,'service_request.submitted',context,[{
+            confirmation_dispatched = dispatch_notifications(request,'service_request.submitted',context,[{
                 'target':'client','channel':_delivery_channel(obj.channel),'recipient':obj.email if obj.channel=='email' else obj.phone,
                 'summary':'Confirmar solicitud recibida','subject':f'Confirma tu solicitud de servicio SEFEL · {obj.project_name}',
                 'message':confirmation_message,
                 'template_name':'sefel_confirmacion_solicitud','template_parameters':[obj.contact_name,obj.project_name,url],
             }])
-            return render(request,'request_sent.html',{'item':obj,'confirmation_url':url})
+            return render(request, 'request_sent.html', {
+                'item': obj, 'confirmation_url': url, 'confirmation_dispatched': confirmation_dispatched,
+            })
         for e in errors: messages.error(request,e)
-    return render(request,'request_form.html',{'services':SERVICES,'applicant_type':applicant_type,'data':request.POST if request.method=='POST' else {}})
+    return render(request, 'request_form.html', {
+        'services': SERVICES, 'applicant_type': applicant_type,
+        'data': request.POST if request.method == 'POST' else {},
+        'whatsapp_delivery_enabled': whatsapp_delivery_enabled,
+    })
 @never_cache
 @require_safe
 def confirm_request(request, token):
@@ -181,6 +193,29 @@ def lookup(request):
     code=request.GET.get('codigo','').strip().upper(); project=ClientProject.objects.filter(code=code).select_related('request').first() if code else None
     return render(request,'lookup.html',{'project':project,'searched':bool(code)})
 
+@never_cache
+@csrf_exempt
+@require_POST
+def pull_n8n_notifications(request):
+    if not valid_n8n_callback_token(request.headers.get('Authorization', '')):
+        return JsonResponse({'error': 'unauthorized'}, status=401)
+    if not settings.SEFEL_N8N_PULL:
+        return JsonResponse({'error': 'pull_disabled'}, status=404)
+
+    now = timezone.now()
+    with transaction.atomic():
+        notification = (
+            Notification.objects.select_for_update(skip_locked=True)
+            .filter(status='queued', delivery_payload__isnull=False)
+            .filter(Q(delivery_claimed_until__isnull=True) | Q(delivery_claimed_until__lte=now))
+            .order_by('pk').first()
+        )
+        if notification:
+            notification.delivery_claimed_until = now + timedelta(minutes=5)
+            notification.save(update_fields=['delivery_claimed_until'])
+    return JsonResponse({'data': {'notifications': [notification.delivery_payload] if notification else []}})
+
+
 @csrf_exempt
 def n8n_notification_status(request):
     """Receive delivery receipts from n8n using the shared bearer secret."""
@@ -197,9 +232,12 @@ def n8n_notification_status(request):
         return JsonResponse({'error':'invalid_receipt'},status=400)
     entry=Notification.objects.filter(event_id=notification_id).first()
     if not entry: return JsonResponse({'error':'notification_not_found'},status=404)
-    entry.status=delivery_status
-    entry.sent=delivery_status=='sent'
-    entry.save(update_fields=['status','sent'])
+    Notification.objects.filter(pk=entry.pk).exclude(status='sent').update(
+        status=delivery_status,
+        sent=delivery_status == 'sent',
+        delivery_payload=None,
+        delivery_claimed_until=None,
+    )
     return JsonResponse({'ok':True})
 
 @never_cache
