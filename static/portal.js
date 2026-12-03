@@ -32,6 +32,60 @@ document.addEventListener('DOMContentLoaded',()=>{
   const toggle=()=>{const required=channel.value==='phone';consent.hidden=!required;checkbox.required=required;if(!required)checkbox.checked=false};
   channel.addEventListener('change',toggle);toggle();
  });
+ document.querySelectorAll('[data-table-sort]').forEach((section) => {
+  const body = section.querySelector('tbody');
+  const rows = Array.from(body.querySelectorAll('[data-sort-row]'));
+  if (rows.length < 2) return;
+
+  const buttons = Array.from(section.querySelectorAll('[data-sort-button]'));
+  const reset = section.querySelector('[data-sort-reset]');
+  const originalHeader = section.querySelector('th[aria-sort]');
+  const originalDirection = originalHeader.getAttribute('aria-sort');
+  const collator = new Intl.Collator('es', { numeric: true, sensitivity: 'base' });
+
+  const showOrder = (activeHeader, direction) => {
+   buttons.forEach((button) => {
+    const header = button.closest('th');
+    const indicator = button.querySelector('span');
+    if (header === activeHeader) {
+     header.setAttribute('aria-sort', direction);
+     indicator.textContent = direction === 'ascending' ? '↑' : '↓';
+    } else {
+     header.removeAttribute('aria-sort');
+     indicator.textContent = '↕';
+    }
+   });
+  };
+  const sortValue = (row, column) => {
+   const cell = row.cells[column];
+   return (cell.dataset.sortValue ?? cell.textContent).trim();
+  };
+
+  buttons.forEach((button) => {
+   button.disabled = false;
+   button.addEventListener('click', () => {
+    const header = button.closest('th');
+    const direction = header.getAttribute('aria-sort') === 'ascending' ? 'descending' : 'ascending';
+    const sign = direction === 'ascending' ? 1 : -1;
+    const ordered = [...rows].sort((left, right) => {
+     const first = sortValue(left, header.cellIndex);
+     const second = sortValue(right, header.cellIndex);
+     if (first === second) return 0;
+     if (!first) return 1;
+     if (!second) return -1;
+     return sign * collator.compare(first, second);
+    });
+    body.append(...ordered);
+    showOrder(header, direction);
+   });
+  });
+
+  reset.hidden = false;
+  reset.addEventListener('click', () => {
+   body.append(...rows);
+   showOrder(originalHeader, originalDirection);
+  });
+ });
  const filePicker=document.querySelector('[data-file-picker]'),fileList=document.querySelector('[data-file-list]'),fileError=document.querySelector('[data-file-error]'),fileSummary=document.querySelector('[data-file-summary]');
  if(filePicker&&fileList){
   let selectedFiles=[];

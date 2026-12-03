@@ -6,7 +6,38 @@
   {% if unavailable_permission_groups %}<details class="permission-notice"><summary><span>Tu cuenta no tiene permisos para realizar ciertas acciones</span><span class="permission-notice-toggle">Ver acciones no disponibles ({{ unavailable_action_count }})</span></summary><div class="permission-notice-content">{% for group in unavailable_permission_groups %}<section><h3>{{ group.name }}</h3><ul>{% for action in group.actions %}<li>{{ action }}</li>{% endfor %}</ul></section>{% endfor %}</div></details>{% endif %}
   <nav class="admin-menu" aria-label="Navegación interna">{% if permissions.view_requests %}<a class="{% if tab == 'solicitudes' %}on{% endif %}" href="?vista=solicitudes">Solicitudes</a>{% endif %}{% if permissions.view_progress_projects %}<a class="{% if tab == 'progreso' %}on{% endif %}" href="?vista=progreso">Proyectos en progreso</a>{% endif %}{% if permissions.view_finished_projects %}<a class="{% if tab == 'terminados' %}on{% endif %}" href="?vista=terminados">Proyectos terminados</a>{% endif %}{% if permissions.view_portfolio %}<a class="{% if tab == 'portafolio' %}on{% endif %}" href="?vista=portafolio">Portafolio</a>{% endif %}{% if permissions.view_communications %}<a class="{% if tab == 'avisos' %}on{% endif %}" href="?vista=avisos">Comunicaciones</a>{% endif %}</nav>
   {% if tab == 'solicitudes' %}
-    <h2>Solicitudes activas</h2><div class="table-wrap"><table><tr><th>Solicitud</th><th>Cliente</th><th>Estado</th><th>Fecha</th><th></th></tr>{% for x in requests %}<tr><td>{{ x.project_name }}</td><td>{{ x.contact_name }}<small>{{ x.rut }}</small></td><td>{{ x.get_state_display }}</td><td>{{ x.created_at|date:'d/m/Y' }}</td><td><div class="table-actions"><a class="button small" href="{% url 'request_detail' x.pk %}">Revisar</a>{% if permissions.delete_requests and x.state == 'pending' %}<a class="delete-link" href="{% url 'request_delete' x.pk %}">Eliminar</a>{% endif %}</div></td></tr>{% empty %}<tr><td colspan="5">No hay solicitudes activas.</td></tr>{% endfor %}</table></div>
+    <div data-table-sort>
+      <div class="section-title">
+        <h2 id="requests-title">Solicitudes activas</h2>
+        <button class="button small outline" type="button" data-sort-reset hidden>Restablecer orden</button>
+      </div>
+      <div class="table-wrap">
+        <table class="sortable-table" aria-labelledby="requests-title">
+          <thead>
+            <tr>
+              <th scope="col"><button type="button" data-sort-button disabled>Solicitud <span aria-hidden="true">↕</span></button></th>
+              <th scope="col"><button type="button" data-sort-button disabled>Cliente <span aria-hidden="true">↕</span></button></th>
+              <th scope="col"><button type="button" data-sort-button disabled>Estado <span aria-hidden="true">↕</span></button></th>
+              <th scope="col" aria-sort="descending"><button type="button" data-sort-button disabled>Fecha <span aria-hidden="true">↓</span></button></th>
+              <th scope="col">Acciones</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for x in requests %}
+              <tr data-sort-row>
+                <td>{{ x.project_name }}</td>
+                <td data-sort-value="{{ x.contact_name }}">{{ x.contact_name }}<small>{{ x.rut }}</small></td>
+                <td>{{ x.get_state_display }}</td>
+                <td data-sort-value="{{ x.created_at|date:'U' }}">{{ x.created_at|date:'d/m/Y' }}</td>
+                <td><div class="table-actions"><a class="button small" href="{% url 'request_detail' x.pk %}">Revisar</a>{% if permissions.delete_requests and x.state == 'pending' %}<a class="delete-link" href="{% url 'request_delete' x.pk %}">Eliminar</a>{% endif %}</div></td>
+              </tr>
+            {% empty %}
+              <tr><td colspan="5">No hay solicitudes activas.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
   {% elif tab == 'progreso' or tab == 'terminados' %}
     <div class="section-title"><h2>{% if tab == 'progreso' %}Proyectos en progreso{% else %}Proyectos terminados{% endif %}</h2>{% if tab == 'progreso' and permissions.create_progress_project %}<a class="button" href="{% url 'project_new' %}">Crear proyecto en progreso</a>{% endif %}</div><div class="grid">
       {% for p in projects %}<article class="card"><span class="eyebrow">{{ p.code }} · {{ p.get_state_display }}</span><h3>{{ p.name }}</h3><p>{% if p.request %}{{ p.request.contact_name }}{% else %}{{ p.contact_name }}{% if p.contact_company %} · {{ p.contact_company }}{% endif %}{% endif %}</p><div class="project-actions"><a class="button small" href="{% url 'project_detail' p.pk %}">Gestionar proyecto</a>
@@ -14,7 +45,41 @@
       </div></article>{% empty %}<p>No hay proyectos en esta vista.</p>{% endfor %}
     </div>
   {% elif tab == 'portafolio' %}
-    <div class="section-title"><h2>Administrar portafolio</h2>{% if permissions.add_portfolio %}<a class="button" href="{% url 'portfolio_new' %}">Nuevo proyecto</a>{% endif %}</div><div class="table-wrap"><table><tr><th>Nombre</th><th>Categoría</th><th>Fecha</th><th>Publicado</th><th>Acciones</th></tr>{% for p in items %}<tr><td>{{ p.name }}</td><td>{{ p.category }}</td><td>{{ p.date|date:'d/m/Y' }}</td><td>{{ p.published|yesno:'Sí,No' }}</td><td><div class="table-actions">{% if permissions.edit_portfolio %}<a href="{% url 'portfolio_edit' p.pk %}">Editar Portafolio</a>{% endif %}{% if permissions.delete_portfolio %}<a class="delete-link" href="{% url 'portfolio_delete' p.pk %}">Eliminar</a>{% endif %}</div></td></tr>{% empty %}<tr><td colspan="5">Aún no hay registros.</td></tr>{% endfor %}</table></div>
+    <div data-table-sort>
+      <div class="section-title">
+        <h2 id="portfolio-title">Administrar portafolio</h2>
+        <div class="table-actions">
+          <button class="button small outline" type="button" data-sort-reset hidden>Restablecer orden</button>
+          {% if permissions.add_portfolio %}<a class="button" href="{% url 'portfolio_new' %}">Nuevo proyecto</a>{% endif %}
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="sortable-table" aria-labelledby="portfolio-title">
+          <thead>
+            <tr>
+              <th scope="col"><button type="button" data-sort-button disabled>Nombre <span aria-hidden="true">↕</span></button></th>
+              <th scope="col"><button type="button" data-sort-button disabled>Categoría <span aria-hidden="true">↕</span></button></th>
+              <th scope="col" aria-sort="descending"><button type="button" data-sort-button disabled>Fecha <span aria-hidden="true">↓</span></button></th>
+              <th scope="col"><button type="button" data-sort-button disabled>Estado <span aria-hidden="true">↕</span></button></th>
+              <th scope="col">Acciones</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for p in items %}
+              <tr data-sort-row>
+                <td>{{ p.name }}</td>
+                <td data-sort-value="{{ p.category.name|default:'' }}">{{ p.category.name|default:'—' }}</td>
+                <td data-sort-value="{{ p.date|date:'Y-m-d' }}">{{ p.date|date:'d/m/Y' }}</td>
+                <td>{{ p.published|yesno:'Publicado,Retirado' }}</td>
+                <td><div class="table-actions">{% if permissions.edit_portfolio %}<a href="{% url 'portfolio_edit' p.pk %}">Editar Portafolio</a>{% endif %}{% if permissions.delete_portfolio %}<a class="delete-link" href="{% url 'portfolio_delete' p.pk %}">Eliminar</a>{% endif %}</div></td>
+              </tr>
+            {% empty %}
+              <tr><td colspan="5">Aún no hay registros.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
   {% elif tab == 'avisos' %}
     <h2>Comunicaciones registradas</h2><p class="info-note"><strong>¿Qué muestra esta vista?</strong> Es la bitácora de correos y mensajes WhatsApp generados por el flujo: confirmación de solicitud, aviso a SEFEL, aceptación o rechazo, avances y cambios de estado. “Demo local” significa que n8n no está conectado; “En cola” significa que n8n aceptó el evento; “Enviado” significa que el proveedor aceptó el envío, pero no confirma que llegó al destinatario; “Fallido” indica un error informado por la integración. Los destinatarios se muestran parcialmente ocultos.</p><div class="table-wrap"><table><tr><th>Fecha</th><th>Destinatario</th><th>Canal</th><th>Evento</th><th>Resultado</th></tr>{% for n in notifications %}<tr><td>{{ n.created_at|date:'d/m/Y H:i' }}</td><td>{{ n.recipient|default:'SEFEL / interno' }}</td><td>{{ n.channel }}</td><td>{{ n.event }} · {{ n.message }}</td><td>{{ n.get_status_display }}</td></tr>{% empty %}<tr><td colspan="5">Todavía no se han generado avisos.</td></tr>{% endfor %}</table></div>
   {% else %}<p class="card">Tu cuenta aún no tiene permisos habilitados. Solicita acceso al administrador principal.</p>{% endif %}

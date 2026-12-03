@@ -40,6 +40,13 @@
 .client-contact p{margin:0 0 10px}
 .client-contact small{display:block;color:#666;margin-top:10px}
 .contact-actions,.table-actions{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.sortable-table [data-sort-button]{display:inline-flex;align-items:center;gap:7px;padding:3px 0;border:0;background:transparent;color:inherit;font:inherit;font-weight:700;cursor:pointer;text-align:left}
+.sortable-table [data-sort-button] span{color:#69645e}
+.sortable-table [data-sort-button]:enabled:hover,.sortable-table th[aria-sort] [data-sort-button] span{color:var(--red)}
+.sortable-table [data-sort-button]:focus-visible,[data-sort-reset]:focus-visible{outline:2px solid var(--red);outline-offset:4px}
+.sortable-table [data-sort-button]:disabled{cursor:default}
+.sortable-table [data-sort-button]:disabled span{visibility:hidden}
+[data-sort-reset][hidden]{display:none}
 .delete-link{color:#a51e1e;font-weight:700}
 .info-note{background:#f2f0ec;border-left:4px solid var(--red);padding:16px 18px;max-width:900px}
 .danger-panel{margin:24px 0;padding:20px;background:#fff1f1;border:1px solid #e4bcbc;border-left:5px solid var(--red)}
