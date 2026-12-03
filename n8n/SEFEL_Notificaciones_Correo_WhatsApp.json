@@ -1,0 +1,186 @@
+{
+  "name": "SEFEL · Notificaciones por correo y WhatsApp",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "sefel",
+        "authentication": "headerAuth",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "54f83b68-21b0-451d-8ca6-15294511e1b5",
+      "name": "Webhook SEFEL",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-720, 0],
+      "webhookId": "54f83b68-21b0-451d-8ca6-15294511e1b5"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Configura solo el número del piloto de WhatsApp.\nconst demoWhatsApp = '';\n// Cambia a 'sefel' cuando estén aprobadas las ocho plantillas propias.\nconst whatsappMode = 'hello_world';\nconst allowedCallbacks = [\n  'http://127.0.0.1:8000/integraciones/n8n/notificacion/estado/',\n  'https://proyecto-sefel.vercel.app/integraciones/n8n/notificacion/estado/',\n];\n\nconst input = $input.first().json;\nconst root = input.body ?? input;\nconst notifications = root.data?.notifications;\nif (!Array.isArray(notifications)) return [];\n\nconst email = (value) => String(value ?? '').trim();\nconst phone = (value) => String(value ?? '').replace(/\\D/g, '');\nconst pilotWhatsApp = phone(demoWhatsApp);\nconst items = [];\nfor (const notice of notifications) {\n  if (!notice?.enabled || !notice.id || !allowedCallbacks.includes(notice.callback_url)) continue;\n  if (notice.channel !== 'email' && notice.channel !== 'whatsapp') continue;\n  const recipient = notice.channel === 'email' ? email(notice.recipient) : phone(notice.recipient);\n  if (!recipient || (notice.channel === 'whatsapp' && recipient !== pilotWhatsApp)) continue;\n\n  const template = notice.channel === 'whatsapp' && whatsappMode === 'hello_world'\n    ? { name: 'hello_world', language: { code: 'en_US' } }\n    : {\n        name: notice.template_name,\n        language: { code: notice.template_language || 'es' },\n        components: [{ type: 'body', parameters: (notice.template_parameters || []).map((value) => ({ type: 'text', text: String(value) })) }],\n      };\n  items.push({ json: {\n    id: notice.id, channel: notice.channel, recipient, callback_url: notice.callback_url,\n    subject: notice.subject, message: notice.message, template,\n  }, pairedItem: { item: 0 } });\n}\nreturn items;"
+      },
+      "id": "c419e67a-52b8-4d61-8f36-d29f3aaf4614",
+      "name": "Preparar avisos habilitados",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-480, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+          "conditions": [
+            {
+              "id": "cfe9dfd0-e46e-4efb-8463-a177f248881a",
+              "leftValue": "={{ $json.channel }}",
+              "rightValue": "email",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "44ae102e-d821-4fc5-8d63-ef9c27f294a4",
+      "name": "¿Es correo?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [-240, 0]
+    },
+    {
+      "parameters": {
+        "fromEmail": "SEFEL_CONFIGURAR_REMITENTE",
+        "toEmail": "={{ $json.recipient }}",
+        "subject": "={{ $json.subject }}",
+        "emailFormat": "text",
+        "text": "={{ $json.message }}",
+        "options": {}
+      },
+      "id": "22ea5df6-13e6-4663-9b33-7bfc1aed0e22",
+      "name": "Enviar correo SMTP",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [20, -120],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://graph.facebook.com/v25.0/REEMPLAZAR_PHONE_NUMBER_ID/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ { messaging_product: 'whatsapp', to: $json.recipient, type: 'template', template: $json.template } }}",
+        "options": { "timeout": 30000 }
+      },
+      "id": "a03de4d2-e075-454b-80e5-a43f88a6e6df",
+      "name": "Enviar plantilla WhatsApp",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [20, 120],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Preparar avisos habilitados').item.json.callback_url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ { notification_id: $('Preparar avisos habilitados').item.json.id, status: 'sent' } }}",
+        "options": { "timeout": 10000 }
+      },
+      "id": "2ca7509b-dd79-438e-9db6-1bc47d0e909a",
+      "name": "Confirmar entrega correo",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [300, -180]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Preparar avisos habilitados').item.json.callback_url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ { notification_id: $('Preparar avisos habilitados').item.json.id, status: 'failed' } }}",
+        "options": { "timeout": 10000 }
+      },
+      "id": "4ccfa9f5-d796-41d9-8440-fdcfe009e442",
+      "name": "Registrar fallo correo",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [300, -60]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Preparar avisos habilitados').item.json.callback_url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ { notification_id: $('Preparar avisos habilitados').item.json.id, status: 'sent' } }}",
+        "options": { "timeout": 10000 }
+      },
+      "id": "ea4bb2e0-b4d6-4c28-a40c-d4c9f8e5728b",
+      "name": "Confirmar entrega WhatsApp",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [300, 60]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Preparar avisos habilitados').item.json.callback_url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ { notification_id: $('Preparar avisos habilitados').item.json.id, status: 'failed' } }}",
+        "options": { "timeout": 10000 }
+      },
+      "id": "e4cf39ea-d66c-444a-aa60-09e0fa47e5a2",
+      "name": "Registrar fallo WhatsApp",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [300, 180]
+    },
+    {
+      "parameters": {
+        "content": "PILOTO CON TUS PROPIOS DATOS\n1. Django envía los correos al contacto de cada solicitud. En Preparar avisos habilitados, completa demoWhatsApp solo al habilitar WhatsApp de prueba.\n2. En Webhook SEFEL y en los cuatro nodos de respuesta, asigna la credencial Header Auth compartida con Django.\n3. En Enviar correo SMTP, asigna la credencial SMTP y cambia el remitente.\n4. En Enviar plantilla WhatsApp, pega la URL de envío que muestra Meta y asigna la credencial Bearer Auth de Meta. Usa hello_world para la primera prueba.\n5. Publica un solo workflow con la ruta sefel. Consulta n8n/puesta-en-marcha.md para probarlo primero en local.",
+        "height": 360,
+        "width": 440,
+        "color": 5
+      },
+      "id": "f050046d-1ee2-4350-93fb-37f89a091e05",
+      "name": "Pasos pendientes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-720, 300]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook SEFEL": { "main": [[{ "node": "Preparar avisos habilitados", "type": "main", "index": 0 }]] },
+    "Preparar avisos habilitados": { "main": [[{ "node": "¿Es correo?", "type": "main", "index": 0 }]] },
+    "¿Es correo?": { "main": [[{ "node": "Enviar correo SMTP", "type": "main", "index": 0 }], [{ "node": "Enviar plantilla WhatsApp", "type": "main", "index": 0 }]] },
+    "Enviar correo SMTP": { "main": [[{ "node": "Confirmar entrega correo", "type": "main", "index": 0 }], [{ "node": "Registrar fallo correo", "type": "main", "index": 0 }]] },
+    "Enviar plantilla WhatsApp": { "main": [[{ "node": "Confirmar entrega WhatsApp", "type": "main", "index": 0 }], [{ "node": "Registrar fallo WhatsApp", "type": "main", "index": 0 }]] }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1", "saveDataSuccessExecution": "none" },
+  "versionId": "38c7fb18-f8bc-4e42-b034-58be9c397eb1",
+  "meta": { "templateCredsSetupCompleted": false },
+  "tags": []
+}

@@ -9,6 +9,8 @@ from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
 from django.urls import reverse
 from django.utils import timezone
 
@@ -36,10 +38,13 @@ def normalize_whatsapp_recipient(value):
     return digits if 8 <= len(digits) <= 15 else ''
 
 
-def _demo_recipient(channel, value):
-    if channel == 'whatsapp':
-        return normalize_whatsapp_recipient(value)
-    return (value or '').strip().casefold()
+def _valid_email(value):
+    address = (value or '').strip()
+    try:
+        validate_email(address)
+    except ValidationError:
+        return ''
+    return address
 
 
 def dispatch_notifications(request, event, data, notifications):
@@ -52,17 +57,21 @@ def dispatch_notifications(request, event, data, notifications):
     from .models import Notification
 
     callback_url = request.build_absolute_uri(reverse('n8n_notification_status'))
-    allowed = {
-        'email': _demo_recipient('email', settings.SEFEL_NOTIFY_EMAIL),
-        'whatsapp': _demo_recipient('whatsapp', settings.SEFEL_NOTIFY_WHATSAPP),
-    }
+    internal_email = _valid_email(settings.SEFEL_NOTIFY_EMAIL)
+    pilot_whatsapp = normalize_whatsapp_recipient(settings.SEFEL_NOTIFY_WHATSAPP)
     contact_channel = data.get('contact_channel')
-    contact_value = (
-        data.get('contact_phone', data.get('phone')) if contact_channel == 'whatsapp'
-        else data.get('contact_email', data.get('email'))
+    contact_email = (
+        _valid_email(data.get('contact_email', data.get('email')))
+        if contact_channel == 'email' else ''
     )
-    allowed_contact = allowed.get(contact_channel)
-    is_demo_contact = bool(allowed_contact and _demo_recipient(contact_channel, contact_value) == allowed_contact)
+    contact_whatsapp = (
+        normalize_whatsapp_recipient(data.get('contact_phone', data.get('phone')))
+        if contact_channel == 'whatsapp' else ''
+    )
+    is_pilot_whatsapp = bool(pilot_whatsapp and contact_whatsapp == pilot_whatsapp)
+    is_pilot_contact = is_pilot_whatsapp or bool(
+        internal_email and contact_email.casefold() == internal_email.casefold()
+    )
     use_pull = settings.SEFEL_N8N_PULL
     transport_ready = not use_pull or bool(os.getenv('SEFEL_N8N_WEBHOOK_TOKEN', '').strip())
     enabled_ids = []
@@ -72,13 +81,18 @@ def dispatch_notifications(request, event, data, notifications):
     if data.get('project_id'): links['project_id'] = data['project_id']
     for details in notifications:
         channel = details['channel']
-        recipient = details.get('recipient', '')
+        target = details.get('target', 'client')
+        recipient = (details.get('recipient') or '').strip()
         if channel == 'whatsapp':
             recipient = normalize_whatsapp_recipient(recipient)
-        enabled = bool(
-            transport_ready and is_demo_contact and allowed.get(channel)
-            and _demo_recipient(channel, recipient) == allowed[channel]
-        )
+            allowed = is_pilot_contact and bool(pilot_whatsapp and recipient == pilot_whatsapp)
+        else:
+            expected_email = internal_email if target == 'sefel' else contact_email
+            allowed = channel == 'email' and bool(
+                (contact_email or is_pilot_whatsapp) and expected_email
+                and recipient.casefold() == expected_email.casefold()
+            )
+        enabled = transport_ready and allowed
         entry = Notification(
             event=event,
             channel='WhatsApp' if channel == 'whatsapp' else 'Correo',
@@ -92,7 +106,7 @@ def dispatch_notifications(request, event, data, notifications):
             continue
         payload = {
             'id': entry.event_id,
-            'target': details.get('target', 'client'),
+            'target': target,
             'channel': channel,
             'recipient': recipient,
             'enabled': enabled,
