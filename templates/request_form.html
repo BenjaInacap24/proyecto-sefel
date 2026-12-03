@@ -12,6 +12,7 @@
 </section>
 <form class="form section request-form" method="post" enctype="multipart/form-data">
   {% csrf_token %}
+  <input type="hidden" name="submission_key" value="{{ submission_key }}">
   <input type="hidden" name="applicant_type" value="{{ applicant_type }}">
   <div class="request-type-label">
     {% if applicant_type == 'company' %}<span class="eyebrow">SOLICITUD PARA EMPRESA</span>
@@ -38,6 +39,6 @@
     <ul class="selected-files" data-file-list aria-live="polite" hidden></ul>
     <p class="file-picker-error" data-file-error role="status"></p>
   </div>
-  <div class="field wide"><button class="button">Enviar solicitud</button></div>
+  <div class="field wide"><button class="button" type="submit">Enviar solicitud</button></div>
 </form>
 {% endblock %}

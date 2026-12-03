@@ -40,6 +40,7 @@ class ServiceRequest(models.Model):
     description = models.TextField()
     location = models.CharField(max_length=180, blank=True)
     state = models.CharField(max_length=12, choices=STATES, default='pending')
+    submission_key = models.UUIDField(null=True, blank=True, unique=True, editable=False)
     confirmation_token = models.CharField(max_length=64, unique=True, default=make_confirmation_token)
     created_at = models.DateTimeField(default=timezone.now)
     def __str__(self): return f'{self.project_name} ({self.get_state_display()})'

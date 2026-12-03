@@ -9,6 +9,23 @@ document.addEventListener('DOMContentLoaded',()=>{
  }));
  const type=document.querySelector('#type'), company=document.querySelector('.company-only');
  if(type&&company){const toggle=()=>{const show=type.value==='company';company.classList.toggle('hidden',!show);company.querySelector('input').required=show};type.addEventListener('change',toggle);toggle()}
+ const requestForm = document.querySelector('.request-form');
+ const submitButton = requestForm?.querySelector('button[type="submit"]');
+ if (submitButton) {
+  const originalLabel = submitButton.textContent;
+  requestForm.addEventListener('submit', (event) => {
+   if (submitButton.disabled) {
+    event.preventDefault();
+    return;
+   }
+   submitButton.disabled = true;
+   submitButton.textContent = 'Enviando solicitud…';
+  });
+  window.addEventListener('pageshow', () => {
+   submitButton.disabled = false;
+   submitButton.textContent = originalLabel;
+  });
+ }
  document.querySelectorAll('[data-whatsapp-channel]').forEach(channel=>{
   const consent=channel.closest('form')?.querySelector('[data-whatsapp-consent]'),checkbox=consent?.querySelector('input[type="checkbox"]');
   if(!consent||!checkbox)return;

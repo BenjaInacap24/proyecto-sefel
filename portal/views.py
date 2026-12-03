@@ -1,17 +1,21 @@
 import json, secrets
 from datetime import timedelta
+from functools import partial
+from hashlib import sha256
 from urllib.parse import urlsplit
+from uuid import UUID, uuid4
 from django.contrib import messages
 from django.contrib.auth import authenticate, get_user_model, login, logout
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.http import Http404, JsonResponse, HttpResponseNotAllowed
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.crypto import salted_hmac
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST, require_safe
@@ -80,13 +84,70 @@ def portfolio(request):
     if selected.isdigit(): recent=recent.exclude(category_id=int(selected))
     latest=[(c,PortfolioItem.objects.filter(category=c,published=True).order_by('-date').first()) for c in cats]
     return render(request,'portfolio.html',{'categories':cats,'items':items,'recent':recent[:6],'selected':selected,'latest':[(c,p) for c,p in latest if p]})
+def _dispatch_request_confirmation(request, item):
+    url = request.build_absolute_uri(reverse('confirm', args=[item.confirmation_token]))
+    message = (
+        f'Hola {item.contact_name}. Recibimos tu solicitud “{item.project_name}”.\n\n'
+        f'Para confirmar el envío, abre este enlace:\n{url}'
+    )
+    if urlsplit(url).hostname in {'localhost', '127.0.0.1', '::1'}:
+        message += '\n\nAbre este enlace de prueba en el equipo donde se está ejecutando SEFEL.'
+    channel = _delivery_channel(item.channel)
+    context = {
+        'request_id': item.pk, 'applicant_type': item.applicant_type, 'company_name': item.company_name,
+        'contact_name': item.contact_name, 'email': item.email, 'phone': item.phone, 'channel': item.channel,
+        'service': item.service, 'project_name': item.project_name, 'description': item.description,
+        'location': item.location, 'created_at': item.created_at.isoformat(), 'confirmation_url': url,
+        'contact_channel': channel,
+    }
+    dispatch_notifications(request, 'service_request.submitted', context, [{
+        'target': 'client', 'channel': channel, 'recipient': item.email if item.channel == 'email' else item.phone,
+        'summary': 'Confirmar solicitud recibida',
+        'subject': f'Confirma tu solicitud de servicio SEFEL · {item.project_name}',
+        'message': message, 'template_name': 'sefel_confirmacion_solicitud',
+        'template_parameters': [item.contact_name, item.project_name, url],
+    }])
+
+
+def _request_submitted_redirect(item):
+    if item.channel == 'phone' and not item.whatsapp_opt_in:
+        return redirect('confirm', token=item.confirmation_token)
+    return redirect('request_submitted', submission_key=item.submission_key)
+
+
+def _legacy_submission_key(data, files):
+    # Forms opened before this change already have a fresh masked CSRF token.
+    fields = sorted((name, values) for name, values in data.lists() if name != 'csrfmiddlewaretoken')
+    files_fingerprint = []
+    for file in files:
+        digest = sha256()
+        for chunk in file.chunks():
+            digest.update(chunk)
+        file.seek(0)
+        files_fingerprint.append((file.name, digest.hexdigest()))
+    seed = repr((data['csrfmiddlewaretoken'], fields, files_fingerprint))
+    digest = salted_hmac('sefel.legacy-service-request', seed, algorithm='sha256').digest()
+    return UUID(bytes=digest[:16], version=4)
+
+
+@never_cache
 def request_service(request):
     applicant_type=request.POST.get('applicant_type','') if request.method=='POST' else request.GET.get('tipo','')
     if request.method!='POST' and applicant_type not in ['personal','company']:
         return render(request,'request_type.html')
     whatsapp_delivery_enabled = bool(settings.SEFEL_NOTIFY_WHATSAPP)
+    submission_key = uuid4()
     if request.method=='POST':
         d=request.POST; errors=[]
+        if d.get('submission_key'):
+            try:
+                submission_key = UUID(d['submission_key'])
+            except ValueError:
+                pass
+            else:
+                submitted = ServiceRequest.objects.filter(submission_key=submission_key).first()
+                if submitted:
+                    return _request_submitted_redirect(submitted)
         if applicant_type not in ['personal','company']: errors.append('Selecciona si solicitas como Persona o Empresa.')
         if not all(d.get(k,'').strip() for k in ['applicant_type','rut','contact_name','service','project_name','description','channel']): errors.append('Completa los campos obligatorios.')
         if applicant_type=='company' and not d.get('company_name','').strip(): errors.append('La razón social es obligatoria para empresas.')
@@ -104,39 +165,53 @@ def request_service(request):
             if f.size>10*1024*1024: errors.append(f'{f.name} supera 10 MB.')
             if f.name.rsplit('.',1)[-1].lower() not in ['pdf','png','jpg','jpeg','doc','docx','xls','xlsx']: errors.append(f'Tipo no permitido: {f.name}.')
         if not errors:
-            obj=ServiceRequest.objects.create(applicant_type=applicant_type,rut=d['rut'],company_name=d.get('company_name',''),contact_name=d['contact_name'],email=d.get('email',''),phone=d.get('phone',''),channel=d['channel'],whatsapp_opt_in=whatsapp_opt_in,whatsapp_opt_in_at=timezone.now() if whatsapp_opt_in else None,service=d['service'],project_name=d['project_name'],description=d['description'],location=d.get('location',''))
-            for f in files: RequestFile.objects.create(request=obj,file=f)
-            if obj.channel == 'phone' and not whatsapp_delivery_enabled:
-                return redirect('confirm', token=obj.confirmation_token)
-            url=request.build_absolute_uri(reverse('confirm',args=[obj.confirmation_token]))
-            confirmation_message = (
-                f'Hola {obj.contact_name}. Recibimos tu solicitud “{obj.project_name}”.\n\n'
-                f'Para confirmar el envío, abre este enlace:\n{url}'
-            )
-            if urlsplit(url).hostname in {'localhost', '127.0.0.1', '::1'}:
-                confirmation_message += '\n\nAbre este enlace de prueba en el equipo donde se está ejecutando SEFEL.'
-            context={
-                'request_id':obj.pk,'applicant_type':obj.applicant_type,'company_name':obj.company_name,
-                'contact_name':obj.contact_name,'email':obj.email,'phone':obj.phone,'channel':obj.channel,
-                'service':obj.service,'project_name':obj.project_name,'description':obj.description,
-                'location':obj.location,'created_at':obj.created_at.isoformat(),'confirmation_url':url,
-                'contact_channel':_delivery_channel(obj.channel),
-            }
-            confirmation_dispatched = dispatch_notifications(request,'service_request.submitted',context,[{
-                'target':'client','channel':_delivery_channel(obj.channel),'recipient':obj.email if obj.channel=='email' else obj.phone,
-                'summary':'Confirmar solicitud recibida','subject':f'Confirma tu solicitud de servicio SEFEL · {obj.project_name}',
-                'message':confirmation_message,
-                'template_name':'sefel_confirmacion_solicitud','template_parameters':[obj.contact_name,obj.project_name,url],
-            }])
-            return render(request, 'request_sent.html', {
-                'item': obj, 'confirmation_url': url, 'confirmation_dispatched': confirmation_dispatched,
-            })
+            if not d.get('submission_key') and d.get('csrfmiddlewaretoken'):
+                submission_key = _legacy_submission_key(d, files)
+            try:
+                with transaction.atomic():
+                    item = ServiceRequest.objects.create(
+                        submission_key=submission_key, applicant_type=applicant_type, rut=d['rut'],
+                        company_name=d.get('company_name', ''), contact_name=d['contact_name'],
+                        email=d.get('email', ''), phone=d.get('phone', ''), channel=d['channel'],
+                        whatsapp_opt_in=whatsapp_opt_in, whatsapp_opt_in_at=timezone.now() if whatsapp_opt_in else None,
+                        service=d['service'], project_name=d['project_name'], description=d['description'],
+                        location=d.get('location', ''),
+                    )
+                    for file in files:
+                        RequestFile.objects.create(request=item, file=file)
+                    if item.channel == 'email' or item.whatsapp_opt_in:
+                        if settings.SEFEL_N8N_PULL:
+                            _dispatch_request_confirmation(request, item)
+                        else:
+                            transaction.on_commit(partial(_dispatch_request_confirmation, request, item))
+            except IntegrityError:
+                item = ServiceRequest.objects.filter(submission_key=submission_key).first()
+                if item is None:
+                    raise
+            return _request_submitted_redirect(item)
         for e in errors: messages.error(request,e)
     return render(request, 'request_form.html', {
         'services': SERVICES, 'applicant_type': applicant_type,
         'data': request.POST if request.method == 'POST' else {},
         'whatsapp_delivery_enabled': whatsapp_delivery_enabled,
+        'submission_key': submission_key,
     })
+
+
+@never_cache
+@require_safe
+def request_submitted(request, submission_key):
+    item = get_object_or_404(ServiceRequest, submission_key=submission_key)
+    confirmation_dispatched = item.notifications.filter(
+        event='service_request.submitted', status__in=('queued', 'sent'),
+    ).exists()
+    return render(request, 'request_sent.html', {
+        'item': item,
+        'confirmation_url': reverse('confirm', args=[item.confirmation_token]),
+        'confirmation_dispatched': confirmation_dispatched,
+    })
+
+
 @never_cache
 @require_safe
 def confirm_request(request, token):
