@@ -1,0 +1,28 @@
+{% extends 'base.html' %}
+
+{% block title %}Confirmación de solicitud | SEFEL{% endblock %}
+
+{% block content %}
+<section class="page-head">
+  {% if item %}<span class="eyebrow">SOLICITUD #{{ item.id }}</span>{% endif %}
+  {% if not item %}
+    <h1>Enlace de confirmación no disponible</h1>
+    <p>Revisa que hayas abierto el enlace completo del correo. Si la solicitud fue eliminada, puedes ingresar una nueva.</p>
+    <a class="button" href="{% url 'request' %}">Ingresar una solicitud</a>
+  {% elif item.state == 'confirmed' %}
+    <h1>Se confirmó tu contacto</h1>
+    {% if item.project %}
+      <p>Tu proyecto <strong>«{{ item.project_name }}»</strong> ya fue aprobado.</p>
+    {% else %}
+      <p>Tu proyecto <strong>«{{ item.project_name }}»</strong> está pendiente de aprobación.</p>
+    {% endif %}
+    <p>Muchas gracias por confiar en SEFEL.</p>
+  {% elif item.state == 'rejected' %}
+    <h1>Solicitud cerrada</h1>
+    <p>SEFEL ya revisó esta solicitud.</p>
+  {% else %}
+    <h1>Solicitud pendiente de confirmación</h1>
+  {% endif %}
+  <a class="button outline" href="{% url 'home' %}">Volver al inicio</a>
+</section>
+{% endblock %}

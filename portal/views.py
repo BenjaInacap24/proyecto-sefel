@@ -1,4 +1,5 @@
 import json, secrets
+from urllib.parse import urlsplit
 from django.contrib import messages
 from django.contrib.auth import authenticate, get_user_model, login, logout
 from django.conf import settings
@@ -11,6 +12,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_safe
 from .models import AdminAccess, Category, ServiceRequest, RequestFile, ClientProject, ProjectFile, ProgressUpdate, PortfolioItem, Notification
 from .integrations import dispatch_notifications, normalize_whatsapp_recipient, valid_n8n_callback_token
 
@@ -101,6 +103,12 @@ def request_service(request):
             obj=ServiceRequest.objects.create(applicant_type=applicant_type,rut=d['rut'],company_name=d.get('company_name',''),contact_name=d['contact_name'],email=d.get('email',''),phone=d.get('phone',''),channel=d['channel'],whatsapp_opt_in=whatsapp_opt_in,whatsapp_opt_in_at=timezone.now() if whatsapp_opt_in else None,service=d['service'],project_name=d['project_name'],description=d['description'],location=d.get('location',''))
             for f in files: RequestFile.objects.create(request=obj,file=f)
             url=request.build_absolute_uri(reverse('confirm',args=[obj.confirmation_token]))
+            confirmation_message = (
+                f'Hola {obj.contact_name}. Recibimos tu solicitud “{obj.project_name}”.\n\n'
+                f'Para confirmar el envío, abre este enlace:\n{url}'
+            )
+            if urlsplit(url).hostname in {'localhost', '127.0.0.1', '::1'}:
+                confirmation_message += '\n\nAbre este enlace de prueba en el equipo donde se está ejecutando SEFEL.'
             context={
                 'request_id':obj.pk,'applicant_type':obj.applicant_type,'company_name':obj.company_name,
                 'contact_name':obj.contact_name,'email':obj.email,'phone':obj.phone,'channel':obj.channel,
@@ -111,25 +119,64 @@ def request_service(request):
             dispatch_notifications(request,'service_request.submitted',context,[{
                 'target':'client','channel':_delivery_channel(obj.channel),'recipient':obj.email if obj.channel=='email' else obj.phone,
                 'summary':'Confirmar solicitud recibida','subject':f'Confirma tu solicitud de servicio SEFEL · {obj.project_name}',
-                'message':f'Hola {obj.contact_name}. Recibimos tu solicitud “{obj.project_name}”. Confirma el medio de contacto y el envío aquí: {url}',
+                'message':confirmation_message,
                 'template_name':'sefel_confirmacion_solicitud','template_parameters':[obj.contact_name,obj.project_name,url],
             }])
             return render(request,'request_sent.html',{'item':obj,'confirmation_url':url})
         for e in errors: messages.error(request,e)
     return render(request,'request_form.html',{'services':SERVICES,'applicant_type':applicant_type,'data':request.POST if request.method=='POST' else {}})
-def confirm_request(request,token):
-    item=get_object_or_404(ServiceRequest,confirmation_token=token)
-    if item.state=='pending':
-        item.state='confirmed'; item.save(update_fields=['state'])
-        context={'request_id':item.pk,'project_name':item.project_name,'service':item.service,'applicant_type':item.applicant_type,'company_name':item.company_name,'contact_name':item.contact_name,'email':item.email,'phone':item.phone,'contact_channel':_delivery_channel(item.channel),'description':item.description,'location':item.location,'confirmed_at':timezone.now().isoformat()}
-        body=f'Solicitud confirmada: {item.project_name}. Servicio: {item.service}. Contacto: {item.contact_name} ({item.company_name or item.applicant_type}). Canal: {context["contact_channel"]}. Correo: {item.email or "no informado"}. Teléfono: {item.phone or "no informado"}. Descripción: {item.description}'
-        internal=[
-            {'target':'sefel','channel':'email','recipient':settings.SEFEL_NOTIFY_EMAIL,'recipient_setting':'SEFEL_NOTIFY_EMAIL','summary':'Nueva solicitud confirmada','subject':f'SEFEL · Solicitud confirmada · {item.project_name}','message':body},
-            {'target':'sefel','channel':'whatsapp','recipient':settings.SEFEL_NOTIFY_WHATSAPP,'recipient_setting':'SEFEL_NOTIFY_WHATSAPP','summary':'Nueva solicitud confirmada','subject':'','message':body,'template_name':'sefel_aviso_solicitud_confirmada','template_parameters':[item.project_name,item.service,item.contact_name,item.email or 'Sin correo',item.phone or 'Sin teléfono',item.description]},
-        ]
-        dispatch_notifications(request,'service_request.confirmed',context,internal)
-        messages.success(request,'Solicitud confirmada. SEFEL ya puede revisarla.')
-    return redirect('home')
+@never_cache
+@require_safe
+def confirm_request(request, token):
+    requests = ServiceRequest.objects.filter(confirmation_token=token)
+    item = requests.first()
+    if item and request.method == 'GET' and item.state == 'pending':
+        confirmed = requests.filter(state='pending').update(state='confirmed')
+        if confirmed:
+            item.state = 'confirmed'
+            context = {
+                'request_id': item.pk,
+                'project_name': item.project_name,
+                'service': item.service,
+                'applicant_type': item.applicant_type,
+                'company_name': item.company_name,
+                'contact_name': item.contact_name,
+                'email': item.email,
+                'phone': item.phone,
+                'contact_channel': _delivery_channel(item.channel),
+                'description': item.description,
+                'location': item.location,
+                'confirmed_at': timezone.now().isoformat(),
+            }
+            body = (
+                f'Solicitud confirmada: {item.project_name}. Servicio: {item.service}. '
+                f'Contacto: {item.contact_name} ({item.company_name or item.applicant_type}). '
+                f'Canal: {context["contact_channel"]}. Correo: {item.email or "no informado"}. '
+                f'Teléfono: {item.phone or "no informado"}. Descripción: {item.description}'
+            )
+            internal = [
+                {
+                    'target': 'sefel', 'channel': 'email', 'recipient': settings.SEFEL_NOTIFY_EMAIL,
+                    'recipient_setting': 'SEFEL_NOTIFY_EMAIL', 'summary': 'Nueva solicitud confirmada',
+                    'subject': f'SEFEL · Solicitud confirmada · {item.project_name}', 'message': body,
+                },
+                {
+                    'target': 'sefel', 'channel': 'whatsapp', 'recipient': settings.SEFEL_NOTIFY_WHATSAPP,
+                    'recipient_setting': 'SEFEL_NOTIFY_WHATSAPP', 'summary': 'Nueva solicitud confirmada',
+                    'subject': '', 'message': body, 'template_name': 'sefel_aviso_solicitud_confirmada',
+                    'template_parameters': [
+                        item.project_name, item.service, item.contact_name,
+                        item.email or 'Sin correo', item.phone or 'Sin teléfono', item.description,
+                    ],
+                },
+            ]
+            dispatch_notifications(request, 'service_request.confirmed', context, internal)
+        else:
+            item = requests.first()
+
+    return render(request, 'request_confirmation.html', {'item': item}, status=200 if item else 404)
+
+
 def lookup(request):
     code=request.GET.get('codigo','').strip().upper(); project=ClientProject.objects.filter(code=code).select_related('request').first() if code else None
     return render(request,'lookup.html',{'project':project,'searched':bool(code)})
