@@ -464,9 +464,12 @@ def decide_request(request,pk,decision):
         destination='progreso'
     elif decision=='rechazar':
         item.state='rejected'; item.save(update_fields=['state'])
-        channel=_delivery_channel(item.channel); recipient=item.email if channel=='email' else item.phone
+        channel=_delivery_channel(item.channel)
         context={'request_id':item.pk,'project_name':item.project_name,'service':item.service,'contact_name':item.contact_name,'company_name':item.company_name,'contact_channel':channel,'contact_email':item.email,'contact_phone':item.phone,'description':item.description,'rejected_at':timezone.now().isoformat()}
-        notice=[] if not recipient else [{'target':'client','channel':channel,'recipient':recipient,'summary':'Solicitud rechazada','subject':f'Actualización de tu solicitud SEFEL · {item.project_name}','message':f'Hola {item.contact_name}. Te informamos que la solicitud “{item.project_name}” no fue aceptada por SEFEL. Si tienes consultas, contáctanos respondiendo este correo o por WhatsApp.','template_name':'sefel_solicitud_rechazada','template_parameters':[item.contact_name,item.project_name]}]
+        contact={'channel':channel,'email':item.email,'phone':item.phone,'whatsapp_opt_in':item.whatsapp_opt_in}
+        notice=_client_notice(contact,'Solicitud rechazada',f'Actualización de tu solicitud SEFEL · {item.project_name}',
+            f'Hola {item.contact_name}. Te informamos que la solicitud “{item.project_name}” no fue aceptada por SEFEL. Si tienes consultas, contáctanos por los canales oficiales.',
+            'sefel_solicitud_rechazada',[item.contact_name,item.project_name])
         dispatch_notifications(request,'service_request.rejected',context,notice)
         messages.success(request,'Solicitud rechazada y archivada.')
     return redirect(f'/interno/?vista={destination}')
