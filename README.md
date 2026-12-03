@@ -43,7 +43,23 @@ El menú superior del panel muestra las vistas permitidas, el saludo y, si el us
 
 ## Ejecutar en desarrollo
 
-El despliegue usa Python 3.13 y Django 5.2. El entorno de desarrollo usa SQLite de forma predeterminada. En Windows, desde la raíz del repositorio, ejecuta `run.bat` para preparar el entorno, aplicar migraciones, cargar datos de ejemplo y arrancar el sitio. Alternativamente, en PowerShell puedes ejecutar estos pasos.
+La copia local funciona con Python 3.13, Django 5.2 y SQLite. Permite probar las vistas públicas y la gestión interna, incluido el recorrido completo desde una solicitud hasta un proyecto publicado en el portafolio. Puedes probar el flujo con los datos de ejemplo sin configurar Vercel ni Supabase.
+
+### Qué cambia en una copia local
+
+| Función | Comportamiento en local |
+| --- | --- |
+| Datos y archivos | La primera ejecución crea una base SQLite con cuentas y registros de demostración. Las solicitudes, cuentas y archivos del sitio publicado permanecen en el despliegue. Los archivos que cargues localmente se guardan en `media/`. |
+| Correo | Sin configurar el envío, el formulario ofrece **Confirmar solicitud** en la pantalla de recepción. Para enviar correos reales desde tu copia, configura n8n con un proveedor SMTP y tus propias credenciales. [Prueba local de n8n](n8n/puesta-en-marcha.md#4-prueba-el-sitio-local). |
+| WhatsApp | Con la configuración predeterminada, elegir WhatsApp confirma el contacto en pantalla. Los avisos automáticos por WhatsApp están pausados en el piloto publicado y requieren configurar ese canal por separado. |
+
+### Iniciar en Windows
+
+1. Clona el repositorio o descárgalo con **Code → Download ZIP** y descomprímelo.
+2. Instala Python 3.13 y ejecuta `run.bat` desde la carpeta del proyecto. La primera ejecución requiere internet para instalar las dependencias. El script también aplica migraciones, carga datos de ejemplo y arranca Django.
+3. Abre [el sitio local](http://127.0.0.1:8000/). Para entrar al panel, pulsa **Acceso interno** en el pie de página y usa el acceso de demostración que muestra esa pantalla.
+
+También puedes preparar el entorno manualmente en PowerShell.
 
 ```powershell
 py -3.13 -m venv .venv
@@ -53,7 +69,7 @@ py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe manage.py runserver
 ```
 
-Abre [el sitio local](http://127.0.0.1:8000/). Puedes fijar `SEFEL_DEMO_ADMIN_USERNAME` y `SEFEL_DEMO_ADMIN_PASSWORD` en el entorno antes de ejecutar `seed_demo`, o crear un usuario propio con `manage.py createsuperuser`. Los datos y el acceso de demostración deben mantenerse en una base apartada de la operación real.
+Para personalizar la cuenta de demostración de una base nueva, fija `SEFEL_DEMO_ADMIN_USERNAME` y `SEFEL_DEMO_ADMIN_PASSWORD` en el entorno antes de ejecutar `seed_demo`. También puedes crear otro administrador local con `manage.py createsuperuser`.
 
 ## Despliegue y avisos
 
